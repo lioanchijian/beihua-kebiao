@@ -7,6 +7,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 object AcademicGatewayFactory {
     private val sessions = AcademicSessionStore()
 
+    /** 供全站 SSO 复用同一套会话仓库，避免每个系统各存一份 Cookie。 */
+    fun sessionStore(): AcademicSessionStore = sessions
+
     /** True when the school opts into the adapter flow, including auto-detection. */
     fun supports(school: SchoolConfig): Boolean {
         return school.academicSystem != AcademicSystem.LEGACY_ZF.id
@@ -69,6 +72,26 @@ object AcademicGatewayFactory {
 
     fun invalidate(school: SchoolConfig, accountStorageKey: String) {
         sessions.invalidate(school.id, accountStorageKey)
+    }
+
+    /**
+     * 读取学籍信息页里的身份证号（北化校园卡默认密码 = 身份证后六位）。
+     *
+     * 与成绩 / 课表共用同一个教务会话和传输层：baseUrl 必须是 [SchoolConfig.fullBasePath]，
+     * 否则 [AcademicSessionStore.session] 会把教务会话当成「另一个系统」作废掉。
+     *
+     * @return 18 位身份证号；页面不可用或页面里没有时为 null
+     * @throws AcademicException 教务登录失效时为 [AcademicStatus.SESSION_EXPIRED]
+     */
+    suspend fun fetchStudentIdCard(school: SchoolConfig, accountKey: String): String? {
+        val session = sessions.session(school.id, accountKey, school.fullBasePath)
+        val transport = AcademicHttpTransport(school, session)
+        return session.withProtocolLock {
+            val page = transport.get(transport.appUrl("xsxxxggl/xsgrxxwh_cxXsgrxx.html?gnmkdm=N100801"))
+            if (AcademicHtml.isLoginPage(page.text))
+                throw AcademicException(AcademicStatus.SESSION_EXPIRED, "登录已失效，请重新登录")
+            if (page.code !in 200..299) null else StudentIdCardFetcher.extract(page.text)
+        }
     }
 
     /** Import the configured school's Cookie header from the login browser. */

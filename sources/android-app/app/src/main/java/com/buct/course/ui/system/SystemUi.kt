@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -87,6 +88,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
@@ -182,6 +184,14 @@ enum class SystemTone {
     Neutral
 }
 
+/** 大标题基准字号随屏宽轻微缩放：窄屏收一点，平板才放到 30sp。 */
+@Composable
+private fun responsiveTitleSize(base: Float): Float {
+    val widthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val factor = (widthDp / 420f).coerceIn(0.86f, 1.06f)
+    return (base * factor).coerceIn(21f, 30f)
+}
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun SystemTopBar(
@@ -191,7 +201,7 @@ fun SystemTopBar(
     navigationIcon: @Composable (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     titleMaxLines: Int = 2,
-    titleFontSize: Float = 28f,
+    titleFontSize: Float = 26f,
     backdrop: Backdrop? = LocalAppBackdrop.current
 ) {
     val useGlass = backdrop != null && isBackdropSupported()
@@ -293,11 +303,21 @@ fun SystemTopBar(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
-                        fontSize = lerpSp(titleFontSize, 17f, collapse),
+                        autoSize = TextAutoSize.StepBased(
+                            minFontSize = 13.sp,
+                            // 大标题按屏宽微调，长标题再自动缩小到一行放得下
+                            maxFontSize = lerpSp(
+                                responsiveTitleSize(titleFontSize),
+                                17f,
+                                collapse
+                            ),
+                            stepSize = 0.5.sp
+                        ),
+                        fontSize = TextUnit.Unspecified,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.sp,
                         color = titleColor,
-                        maxLines = if (titleMaxLines <= 1 || collapse >= 0.5f) 1 else titleMaxLines,
+                        maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                     if (!subtitle.isNullOrBlank()) {
@@ -354,7 +374,8 @@ fun GlassCircleButton(
     enabled: Boolean = true,
     size: Dp = 40.dp,
     tint: Color = LocalWallpaperAppearanceColors.current.onSurface,
-    backdrop: Backdrop? = LocalControlBackdrop.current
+    backdrop: Backdrop? = LocalControlBackdrop.current,
+    iconModifier: Modifier = Modifier
 ) {
     val accessibility = rememberGlassAccessibilityMode()
     val optics = rememberInteractiveOptics()
@@ -384,6 +405,7 @@ fun GlassCircleButton(
             contentDescription = contentDescription,
             modifier = Modifier
                 .size(size * 0.48f)
+                .then(iconModifier)
                 .graphicsLayer {
                     if (accessibility.reduceMotion) return@graphicsLayer
                     // 与玻璃层同一段行程、同向各向异性，否则拖动时图标会脱出
@@ -1035,6 +1057,7 @@ fun SystemDialog(
     onDismissRequest: () -> Unit,
     backdrop: Backdrop? = LocalAppBackdrop.current ?: LocalModalBackdrop.current ?: LocalControlBackdrop.current,
     useVisualEffects: Boolean = true,
+    dialogWidth: Dp? = null,
     confirmButton: @Composable (() -> Unit)? = null,
     dismissButton: @Composable (() -> Unit)? = null,
     icon: @Composable (() -> Unit)? = null,
@@ -1048,6 +1071,7 @@ fun SystemDialog(
         SystemDialogContent(
             backdrop = backdrop,
             useVisualEffects = useVisualEffects,
+            dialogWidth = dialogWidth,
             confirmButton = confirmButton,
             dismissButton = dismissButton,
             icon = icon,
@@ -1099,6 +1123,7 @@ fun SystemDialog(
 private fun SystemDialogContent(
     backdrop: Backdrop?,
     useVisualEffects: Boolean,
+    dialogWidth: Dp?,
     confirmButton: @Composable (() -> Unit)?,
     dismissButton: @Composable (() -> Unit)?,
     icon: @Composable (() -> Unit)?,
@@ -1154,7 +1179,8 @@ private fun SystemDialogContent(
 
     // 320dp 是设计宽度；窄屏上按屏宽收，两侧至少留 20dp，不顶满边缘。
     val screen = rememberScreenMetrics()
-    val dialogWidth = minOf(320.dp, screen.widthDp - 40.dp)
+    val dialogWidth = dialogWidth?.let { minOf(it, screen.widthDp - 16.dp) }
+        ?: minOf(320.dp, screen.widthDp - 40.dp)
     // 短屏把卡片内边距与两处间距一起收，合计给正文多让出约 30dp。
     val dialogHorizontalPadding = screen.tall(24.dp, 20.dp)
     val dialogVerticalPadding = screen.tall(24.dp, 18.dp)

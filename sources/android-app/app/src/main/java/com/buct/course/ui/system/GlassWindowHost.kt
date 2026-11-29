@@ -18,6 +18,7 @@ import com.buct.course.ui.system.glass.LocalGlassLensAnchor
 import com.buct.course.ui.system.glass.LocalGlassLensModalAnchor
 import com.buct.course.ui.system.glass.drawBackdropSource
 import com.buct.course.ui.system.glass.drawBlurred
+import com.buct.course.ui.system.drawWallpaperPattern
 import com.buct.course.ui.system.glass.glassLensAnchor
 import com.buct.course.ui.system.glass.rememberGlassLensRegion
 
@@ -28,8 +29,29 @@ private val LocalGlassWindowOwner = staticCompositionLocalOf<android.view.View?>
 fun GlassWindowHost(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     val view = LocalView.current
     val appWallpaper = com.buct.course.ui.theme.rememberAppWallpaperStyle()
+    // 同一窗口内的二级页（邮件详情、自评二级页等）以前直接复用外层 backdrop，
+    // 结果 GlassPageScaffold 的透明底会透出下面那一层列表。这里给嵌套页也铺一张
+    // 自己的壁纸并建立独立 backdrop，让玻璃只采样本页内容。
     if (LocalGlassWindowOwner.current === view) {
-        Box(modifier.fillMaxSize()) { content() }
+        val nestedWallpaper = if (isBackdropSupported()) rememberLayerBackdrop() else null
+        val nestedPage = if (nestedWallpaper != null) rememberLayerBackdrop() else null
+        CompositionLocalProvider(
+            LocalAppBackdrop provides nestedWallpaper,
+            LocalControlBackdrop provides nestedWallpaper
+        ) {
+            Box(modifier.fillMaxSize()) {
+                Canvas(
+                    Modifier.fillMaxSize()
+                        .then(if (nestedWallpaper != null) Modifier.layerBackdrop(nestedWallpaper) else Modifier)
+                ) {
+                    drawWallpaperPattern(appWallpaper, microTexture = nestedWallpaper != null)
+                }
+                Box(
+                    Modifier.fillMaxSize()
+                        .then(if (nestedPage != null) Modifier.layerBackdrop(nestedPage) else Modifier)
+                ) { content() }
+            }
+        }
         return
     }
     val wallpaper = if (isBackdropSupported()) rememberLayerBackdrop() else null

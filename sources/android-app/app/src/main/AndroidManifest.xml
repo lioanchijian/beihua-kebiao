@@ -4,6 +4,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     
     <!-- 鍚庡彴鏈嶅姟鏉冮檺 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -156,6 +158,25 @@
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
         </activity>
+
+        <activity android:name=".EmptyClassroomActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".ScsActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".SjcxActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".TyglActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".MailActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".PortalActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".JwNoticeActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".MeolWebActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".EcardActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".CampusNetActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".FinanceActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".ElectricityActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".TheolCourseActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".HomeworkActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".TaskImportActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".TheolCourseDetailActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".TheolSubmitWebViewActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" android:theme="@style/Theme.CourseSelector" />
+        <activity android:name=".CourseSelectionActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
 
         <!-- FileProvider for sharing iCal files -->
         <provider

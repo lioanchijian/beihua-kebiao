@@ -1,10 +1,10 @@
 {
-  "versionCode": 110,
-  "versionName": "1.0.9.20",
-  "releaseNotes": "本次为正式签名切换版，功能和 1.0.9.19 相同。更新后签名会从旧调试证书切换为正式 release 证书，账号、课表和桌面小组件都会保留；更新器已兼容签名轮换，后续更新不需要卸载重装。1.0.9.18 及更早用户请先更新到 1.0.9.19 桥接版，再检查更新到本版本。",
+  "versionCode": 111,
+  "versionName": "1.0.9.21",
+  "releaseNotes": "新增统一「工具箱」，把作业与 DDL、第二课堂、校园卡、实践教学、空闲教室、选课抢课、体测、校园邮箱、校内资讯、图书借阅、校园网费、财务、北化在线和教务消息接入同一页。工具箱新增「教务消息」，自动同步调停补课提醒和教务公告；校园卡恢复身份证后 6 位自动登录；作业支持 Excel / CSV 批量导入；财务查询接入工具箱；恢复 WebVPN 上游换票逻辑。",
   "downloadUrl": "https://buctkb.cn/download/beihua-kebiao-latest.apk",
   "forceUpdate": false,
-  "sha256": "2720e919d0b358d011a1224fef52ff5ffad1639239cdb4b5baaa29ca67bb6933",
+  "sha256": "394BE48AF234D3D65E50A45BC2D1729FB3A58778D6D4ABE3BF9297576A10341D",
   "downloadSources": [
     {
       "name": "官网",
@@ -12,11 +12,11 @@
     },
     {
       "name": "官网直链",
-      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.20.apk"
+      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.21.apk"
     },
     {
       "name": "备用官网",
-      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.20.apk"
+      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.21.apk"
     }
   ]
 }

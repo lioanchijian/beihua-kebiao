@@ -83,4 +83,8 @@ object WidgetProviders {
             }
         }
     }
+
+    fun refreshBalance(context: Context) = refreshAll(context)
+
+    fun refreshTodo(context: Context) = refreshAll(context)
 }

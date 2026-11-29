@@ -796,6 +796,14 @@ public class UserManager {
         String accountStorageKeyToClear = getCurrentAccountStorageKey();
         if (currentSchool != null) {
             com.buct.course.academic.AcademicGatewayFactory.INSTANCE.invalidate(currentSchool, accountStorageKeyToClear);
+            // 全站 SSO（i北化 / 北化在线 / 财务 / 网费 …）的会话用的是另一套 key，必须一起清，否则换账号后还能用上一个人的会话
+            com.buct.course.portal.PortalSsoManager.INSTANCE.clearAll(
+                    com.buct.course.academic.AcademicGatewayFactory.INSTANCE.sessionStore(),
+                    currentSchool.id, accountStorageKeyToClear);
+        }
+        com.buct.course.ecard.EcardClient.INSTANCE.clearSession();
+        if (appContext != null && !accountStorageKeyToClear.isEmpty()) {
+            com.buct.course.ecard.EcardStore.INSTANCE.clearSession(appContext, accountStorageKeyToClear);
         }
         runtimeAccountStorageKey = "";
         runtimeCookie = "";

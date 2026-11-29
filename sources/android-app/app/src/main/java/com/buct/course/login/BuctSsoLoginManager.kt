@@ -924,16 +924,29 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
         if (sidCookie.isBlank()) {
             fail(attempt, "统一认证未返回有效会话")
         } else {
-            try {
-                java.io.File("/sdcard/Download/sid_cookie.txt").writeText(sidCookie)
-            } catch (_: Exception) {}
             succeed(attempt, sidCookie)
+        }
+    }
+
+    /**
+     * 把统一认证会话（含 TGC）交给 [BuctWebVpn] 持久化——「一次登录，全站通行」的根凭据。
+     *
+     * 之后 WebVPN 换票、财务 / 校园卡等模块的自动登录都读它；登录页与静默续期都经过 [succeed]。
+     */
+    private fun exportSidPortalSession(attempt: LoginAttempt) {
+        runCatching {
+            val sidCookie = attempt.cookieJar.cookieHeaderFor(
+                attempt.portalUrl.newBuilder().encodedPath("/login").query(null).build(),
+                setByHost = attempt.portalUrl.host
+            ).split("; ").filter { it.isNotBlank() && !it.startsWith("rememberMe=") }.joinToString("; ")
+            if (sidCookie.isNotBlank()) BuctWebVpn.updateSidCookies(sidCookie)
         }
     }
 
     private fun succeed(attempt: LoginAttempt, cookie: String) {
         if (!attempt.completed.compareAndSet(false, true)) return
         detach(attempt)
+        exportSidPortalSession(attempt)
         attempt.eraseSensitiveState(clearCookies = true)
         attempt.callback.onSuccess(cookie)
     }

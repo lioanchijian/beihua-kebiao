@@ -1,0 +1,46 @@
+# NOTICE
+
+北化课表（beihua-kebiao）
+Copyright (C) 2026 lioanchijian and contributors
+License: GNU General Public License v3.0 (GPL-3.0)
+
+本分发包包含以下开源项目的代码或衍生代码。完整许可证见 `LICENSE`，完整来源、版权归属与修改说明见 `CREDITS.md`。
+
+## 1. 教务助手（zhengfang-apk）
+
+- Copyright (C) znjhahaha and contributors
+- https://github.com/znjhahaha/zhengfang-apk
+- License: GPL-3.0
+- 使用范围：上游 App 基础框架、教务解析、课表与桌面小组件架构。
+
+## 2. BUCT One（北化一站）
+
+- Copyright (C) 2026 STAR-10086 and contributors
+- https://github.com/STAR-10086/buct-one
+- License: GPL-3.0
+- 使用范围：`sources/android-app/app/src/main/java/com/buct/one/data/` 下 61 个 Kotlin 文件（`model` / `session` / `source` / `store` / `sync`），覆盖校园网、校园卡、宿舍电费、教务消息、校园邮箱、门户会话、第二课堂、实践教学、北化在线、体测与体育的数据访问、解析、缓存和同步。
+- 修改说明：保留 `com.buct.one.data.*` 原包名，接入本仓库 `com.buct.course` 页面、登录态和工具箱卡片，并按本仓库字段与错误提示做少量适配。
+
+## 3. BUCT One NOTICE 声明的参考项目
+
+以下项目由 BUCT One 在其 `NOTICE` 中声明参考；相关思路或代码若随上述数据层进入本仓库，一并保留署名：
+
+- go-buct-course / BUCT-course-remind
+  - https://github.com/Ling0727-ai/go-buct-course
+  - https://github.com/Ling0727-ai/BUCT-course-remind
+  - License: MIT
+  - 参考范围：北化在线登录协议、课程 / 作业 / 测验解析与 DDL 提醒模型。
+
+- THEIA
+  - https://github.com/bakahuiii/THEIA
+  - License: MIT
+  - 参考范围：校园工作台形态、Provenance 溯源与刷新状态设计。
+
+## 4. 本仓库原创部分
+
+工具箱页面、北化适配、好友、课表互传、桌面小组件、官网与服务端等新增或修改部分：
+
+- Copyright (C) 2026 lioanchijian and contributors
+- License: GPL-3.0
+
+对应源码：https://github.com/lioanchijian/beihua-kebiao

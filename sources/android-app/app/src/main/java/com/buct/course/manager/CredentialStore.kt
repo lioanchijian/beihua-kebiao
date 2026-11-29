@@ -67,23 +67,38 @@ object CredentialStore {
     fun load(context: Context, accountKey: String): String? {
         if (accountKey.isBlank()) return null
         val stored = prefs(context).getString(prefKey(accountKey), null) ?: return null
-        return try {
-            val payload = Base64.decode(stored, Base64.NO_WRAP)
-            if (payload.size <= IV_LENGTH) {
-                remove(context, accountKey)
-                return null
-            }
+        return decryptOrNull(stored) ?: run { remove(context, accountKey); null }
+    }
+
+    /**
+     * 解出本机保存的全部密码（不区分键名）。
+     * 校园卡历史版本换过 accountKey，同一份密码可能落在旧键下；自动登录时逐个试，
+     * 避免“明明存过却因为键名对不上又让用户手输”。
+     */
+    fun loadAll(context: Context): List<String> {
+        val all = prefs(context).all
+        val out = ArrayList<String>(all.size)
+        for (value in all.values) {
+            val stored = value as? String ?: continue
+            decryptOrNull(stored)?.let { if (it.isNotEmpty() && it !in out) out += it }
+        }
+        return out
+    }
+
+    private fun decryptOrNull(stored: String): String? = try {
+        val payload = Base64.decode(stored, Base64.NO_WRAP)
+        if (payload.size <= IV_LENGTH) {
+            null
+        } else {
             val iv = payload.copyOfRange(0, IV_LENGTH)
             val cipherText = payload.copyOfRange(IV_LENGTH, payload.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, obtainKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(cipherText), Charsets.UTF_8).takeIf { it.isNotEmpty() }
-        } catch (e: Exception) {
-            // 密钥被系统失效 / 密文被篡改 / 换了设备恢复备份：这条已经没救了
-            Log.w(TAG, "读取凭据失败，按未保存处理: ${e.javaClass.simpleName} ${e.message}")
-            remove(context, accountKey)
-            null
         }
+    } catch (e: Exception) {
+        Log.w(TAG, "读取凭据失败，按未保存处理: ${e.javaClass.simpleName} ${e.message}")
+        null
     }
 
     fun has(context: Context, accountKey: String): Boolean =

@@ -1,7 +1,11 @@
 package com.buct.course.widget
 
 import android.content.Context
+import com.buct.course.academic.AcademicStudyReader
+import com.buct.course.academic.AcademicTerm
+import com.buct.course.manager.ScheduleSettingsManager
 import com.buct.course.social.FriendScheduleStore
+import java.util.Calendar
 
 /**
  * 小组件实例的数据来源解析（Week 课表 / 今日课表共用）。
@@ -37,4 +41,26 @@ object WidgetScheduleSource {
         friendEntry(context, appWidgetId)?.label
             ?.takeIf { it.isNotBlank() }
             ?.let { "${it}的课表" }
+
+    fun resolveTerm(context: Context, appWidgetId: Int): AcademicTerm =
+        runCatching { AcademicStudyReader.calendarTerm() }.getOrElse { AcademicTerm("") }
+
+    fun resolveSemesterStartMillis(context: Context): Long =
+        ScheduleSettingsManager.getInstance().apply { init(context) }.semesterStartDate
+
+    fun weekForDate(startMillis: Long, targetCal: Calendar = Calendar.getInstance()): Int {
+        if (startMillis <= 0L) return 1
+        fun monday(cal: Calendar): Calendar = (cal.clone() as Calendar).apply {
+            firstDayOfWeek = Calendar.MONDAY
+            set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val start = monday(Calendar.getInstance().apply { timeInMillis = startMillis })
+        val target = monday(targetCal)
+        val days = (target.timeInMillis - start.timeInMillis) / 86_400_000L
+        return (days / 7).toInt() + 1
+    }
 }

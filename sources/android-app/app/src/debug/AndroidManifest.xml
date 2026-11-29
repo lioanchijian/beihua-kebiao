@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <!-- 仅 debug 构建：允许 adb 带 demo_mode 直接拉起登录页做视觉验收 -->
+        <activity
+            android:name=".LoginActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+        <!-- 仅 debug 构建：第二课堂解析探针，release 不包含 -->
+        <activity
+            android:name=".scs.ScsProbeActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- 仅 debug 构建：校园卡链路探针，release 不包含 -->
+        <activity
+            android:name=".ecard.EcardProbeActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
+</manifest>

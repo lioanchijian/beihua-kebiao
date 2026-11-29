@@ -241,6 +241,7 @@ sealed class BottomNavItem(
             StartupPage.Grab -> Courses
             StartupPage.Friends -> Friends
             StartupPage.Grades -> Grades
+            StartupPage.Homework -> Grades
             StartupPage.Settings -> Settings
         }
     }
@@ -572,7 +573,13 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
                               if (navItem != null) {
                                   savedPages.SaveableStateProvider(navItem.route) {
                                       when (navItem.page) {
-                                          StartupPage.Courses -> com.buct.course.ui.route.CourseSectionRoute()
+                                          StartupPage.Courses -> com.buct.course.ui.route.DashboardRoute(
+                                              onSwitchPage = { target ->
+                                                  val targetIndex = items.indexOfFirst { it.page == target }
+                                                  if (targetIndex >= 0) selectedTab = targetIndex
+                                              }
+                                          )
+                                          StartupPage.Homework -> com.buct.course.ui.route.CourseSectionRoute()
                                           StartupPage.Grab -> com.buct.course.ui.route.CourseSectionRoute()
                                           StartupPage.Friends -> com.buct.course.ui.route.FriendsRoute()
                                           StartupPage.Schedule -> com.buct.course.ui.route.ScheduleRoute()

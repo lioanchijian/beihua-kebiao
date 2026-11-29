@@ -776,6 +776,46 @@ public class CourseApiClient {
                                 .url(url)
                                 .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
                                 .header("X-Requested-With", "XMLHttpRequest")
+                                .header("Cache-Control", "no-cache")
+                                .header("Pragma", "no-cache")
+                                .post(okhttp3.RequestBody.create(postBody,
+                                                okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
+                                .build();
+                client.newCall(request).enqueue(sessionBound(callback));
+        }
+
+        // 读取“全校课表查询”页面，解析页面内的 func_widget_guid（N219933）
+        public void fetchSchoolTimetablePage(SchoolConfig school, Callback callback) {
+                String url = school.getFullBasePath()
+                                + "/design/viewFunc_cxDesignFuncPageIndex.html?gnmkdm=N219933&layout=default";
+                Log.d(TAG, "Fetching school timetable page from: " + url);
+
+                Request request = createRequestBuilder(school)
+                                .url(url)
+                                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                                .get()
+                                .build();
+                client.newCall(request).enqueue(sessionBound(callback));
+        }
+
+        // 读取“全校课表查询”的 jqGrid 数据接口（N219933）
+        public void fetchSchoolTimetableData(SchoolConfig school, String xnm, String xqm,
+                                             String widgetGuid, Callback callback) {
+                String url = school.getFullBasePath()
+                                + "/design/funcData_cxFuncDataList.html?func_widget_guid=" + widgetGuid;
+                String postBody = "xnm=" + (xnm == null ? "" : xnm)
+                                + "&xqm=" + (xqm == null ? "" : xqm)
+                                + "&kkbm_id=&kc=&js=&kclb=&kcxz=&kcgs="
+                                + "&queryModel.showCount=5000&queryModel.currentPage=1"
+                                + "&queryModel.sortName=&queryModel.sortOrder=asc"
+                                + "&time=" + System.currentTimeMillis();
+                Log.d(TAG, "Fetching school timetable data from: " + url);
+
+                Request request = createRequestBuilder(school)
+                                .url(url)
+                                .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+                                .header("X-Requested-With", "XMLHttpRequest")
+                                .header("Accept", "application/json, text/javascript, */*; q=0.01")
                                 .post(okhttp3.RequestBody.create(postBody,
                                                 okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
                                 .build();
