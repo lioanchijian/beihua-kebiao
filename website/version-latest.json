@@ -4,7 +4,7 @@
   "releaseNotes": "新增统一「工具箱」，把作业与 DDL、第二课堂、校园卡、实践教学、空闲教室、选课抢课、体测、校园邮箱、校内资讯、图书借阅、校园网费、财务、北化在线和教务消息接入同一页。工具箱新增「教务消息」，自动同步调停补课提醒和教务公告；校园卡恢复身份证后 6 位自动登录；作业支持 Excel / CSV 批量导入；财务查询接入工具箱；恢复 WebVPN 上游换票逻辑。",
   "downloadUrl": "https://buctkb.cn/download/beihua-kebiao-latest.apk",
   "forceUpdate": false,
-  "sha256": "394BE48AF234D3D65E50A45BC2D1729FB3A58778D6D4ABE3BF9297576A10341D",
+  "sha256": "38D582508146C5AE98E629BEBE913DD1F6C71DC66F9D03DB56F376179698CB41",
   "downloadSources": [
     {
       "name": "官网",
