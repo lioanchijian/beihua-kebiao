@@ -27,6 +27,14 @@ object WidgetConfigStore {
         }.apply()
     }
 
+    /** 是否显示顶部标题行；默认显示，关闭后日期和箭头直接顶到顶部。 */
+    fun showTitle(context: Context, appWidgetId: Int): Boolean =
+        prefs(context).getBoolean("show_title_$appWidgetId", true)
+
+    fun setShowTitle(context: Context, appWidgetId: Int, value: Boolean) {
+        prefs(context).edit().putBoolean("show_title_$appWidgetId", value).apply()
+    }
+
     fun accountKey(context: Context, appWidgetId: Int): String? =
         prefs(context).getString("account_$appWidgetId", null)?.takeIf { it.isNotBlank() }
 
@@ -51,6 +59,7 @@ object WidgetConfigStore {
     fun clear(context: Context, appWidgetId: Int) {
         prefs(context).edit()
             .remove("title_$appWidgetId")
+            .remove("show_title_$appWidgetId")
             .remove("account_$appWidgetId")
             .remove("source_$appWidgetId")
             .apply()

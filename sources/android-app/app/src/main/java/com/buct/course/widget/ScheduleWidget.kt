@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import android.view.View
 import android.widget.RemoteViews
 import com.buct.course.R
 
@@ -159,6 +160,10 @@ open class ScheduleWidget : AppWidgetProvider() {
             views.setTextViewText(
                 R.id.widget_title,
                 WidgetConfigStore.resolveTitle(context, appWidgetId, isDay = false)
+            )
+            views.setViewVisibility(
+                R.id.widget_title,
+                if (WidgetConfigStore.showTitle(context, appWidgetId)) View.VISIBLE else View.GONE
             )
 
             // 根据模式设置文字颜色和背景色

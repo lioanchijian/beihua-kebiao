@@ -1,10 +1,10 @@
 {
-  "versionCode": 112,
-  "versionName": "1.0.9.22",
-  "releaseNotes": "课表页新增学年切换，可在「第 X 周」右侧选择其他学年；成绩页新增 4.33 制目标绩点测算，可预估剩余学分需要达到的平均绩点；教务考试支持在本机编辑并恢复教务原样；第二课堂卡片直接显示上一学期成绩；工具箱支持速览和右上角刷新，单个模块超时不会阻塞其他模块；修复目标绩点输入框被键盘遮挡、输入时页面重建跳回课表和校园卡自动登录偶发失败的问题；修复 release 版校园跑地图因 R8 混淆高德 SDK 导致的卡死和闪退问题。",
+  "versionCode": 113,
+  "versionName": "1.0.9.23",
+  "releaseNotes": "恢复了被误删的教室课表功能",
   "downloadUrl": "https://buctkb.cn/download/beihua-kebiao-latest.apk",
   "forceUpdate": false,
-  "sha256": "5D77F9DEED96C6E7B44712E168F5AEC0292A0E5606E786BF7FDEE312EFCA95B6",
+  "sha256": "7870F50E420BF20D9E3DC61FEB83223864FAA217AE7B3BD0344DFB7D434AA1A7",
   "downloadSources": [
     {
       "name": "官网",
@@ -12,12 +12,11 @@
     },
     {
       "name": "官网直链",
-      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.22.apk"
+      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.23.apk"
     },
     {
       "name": "备用官网",
-      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.22.apk"
+      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.23.apk"
     }
   ]
 }
-

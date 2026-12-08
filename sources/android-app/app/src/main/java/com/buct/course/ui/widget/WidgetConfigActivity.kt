@@ -32,6 +32,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -130,8 +131,8 @@ class WidgetConfigActivity : ComponentActivity() {
                     appWidgetId = appWidgetId,
                     isDay = isDay,
                     onCancel = { finish() },
-                    onSave = { rawTitle, accountKey, source ->
-                        save(rawTitle.trim(), accountKey, source)
+                    onSave = { rawTitle, accountKey, source, showTitle ->
+                        save(rawTitle.trim(), accountKey, source, showTitle)
                         finish()
                     }
                 )
@@ -139,9 +140,10 @@ class WidgetConfigActivity : ComponentActivity() {
         }
     }
 
-    private fun save(title: String, accountKey: String?, source: String?) {
+    private fun save(title: String, accountKey: String?, source: String?, showTitle: Boolean) {
         val ctx = applicationContext
         WidgetConfigStore.setTitle(ctx, appWidgetId, title)
+        WidgetConfigStore.setShowTitle(ctx, appWidgetId, showTitle)
         WidgetConfigStore.setAccount(ctx, appWidgetId, accountKey)
         WidgetConfigStore.setSource(ctx, appWidgetId, source)
 
@@ -149,6 +151,7 @@ class WidgetConfigActivity : ComponentActivity() {
         runCatching {
             if (isDay) {
                 ScheduleDayWidget.updateAppWidget(ctx, manager, appWidgetId)
+                ScheduleDayWidget.scheduleNextRefresh(ctx)
             } else {
                 ScheduleWidget.updateAppWidget(ctx, manager, appWidgetId)
                 manager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_list)
@@ -167,7 +170,7 @@ private fun WidgetConfigPage(
     appWidgetId: Int,
     isDay: Boolean,
     onCancel: () -> Unit,
-    onSave: (String, String?, String?) -> Unit
+    onSave: (String, String?, String?, Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val effectiveDefault = remember(appWidgetId, isDay) {
@@ -175,6 +178,9 @@ private fun WidgetConfigPage(
     }
     var title by remember(appWidgetId) {
         mutableStateOf(WidgetConfigStore.title(context, appWidgetId) ?: "")
+    }
+    var showTitle by remember(appWidgetId) {
+        mutableStateOf(WidgetConfigStore.showTitle(context, appWidgetId))
     }
     val accounts = remember(appWidgetId) {
         runCatching {
@@ -240,6 +246,29 @@ private fun WidgetConfigPage(
                             placeholder = effectiveDefault,
                             singleLine = true
                         )
+                    }
+                }
+
+                // 标题行显隐：2×2 时关掉可以给课程卡片多留一行高度
+                InsetGroupedSection(
+                    header = "显示",
+                    footer = "关闭后隐藏顶部标题行，日期和左右箭头会直接顶到顶部；2×2 尺寸建议关闭。"
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("显示标题", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "关闭后不再占用顶部一行",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = showTitle, onCheckedChange = { showTitle = it })
                     }
                 }
 
@@ -326,6 +355,7 @@ private fun WidgetConfigPage(
                     WidgetMiniPreview(
                         title = previewTitle,
                         isDay = isDay,
+                        showTitle = showTitle,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                     )
                 }
@@ -351,7 +381,7 @@ private fun WidgetConfigPage(
                     text = "保存",
                     onClick = {
                         val source = friendId?.let { WidgetScheduleSource.encodeFriend(it) }
-                        onSave(title, accountKey, source)
+                        onSave(title, accountKey, source, showTitle)
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -371,6 +401,7 @@ private fun WidgetConfigPage(
 private fun WidgetMiniPreview(
     title: String,
     isDay: Boolean,
+    showTitle: Boolean,
     modifier: Modifier = Modifier
 ) {
     val cardColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
@@ -386,13 +417,15 @@ private fun WidgetMiniPreview(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            text = title.ifBlank { if (isDay) "今日课表" else "课表" },
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1
-        )
+        if (showTitle) {
+            Text(
+                text = title.ifBlank { if (isDay) "今日课表" else "课表" },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
 
         if (isDay) {
             // 今日课表：几条「节次 + 课程」横条

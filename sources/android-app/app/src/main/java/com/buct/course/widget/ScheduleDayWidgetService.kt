@@ -43,12 +43,25 @@ class ScheduleDayRemoteViewsFactory(
     // 开学日期：2026-09-01（与周次小组件一致）
     private val semesterStartDate = 1788192000000L
 
+    // 教务/自定义考试时间：日期 + 起止时间，中间可能是空格或左括号。
+    private val examTimeRange = Regex(
+        """(\d{4})-(\d{1,2})-(\d{1,2})\D*?(\d{1,2}):(\d{2})\s*[-~—–至]\s*(\d{1,2}):(\d{2})"""
+    )
+
     private var courses: List<NetworkScheduleCourse> = emptyList()
     private var courseColorMap = mutableMapOf<String, Int>()
     private var selectedDay = 1
     private var selectedDate = ""
     private var dayExams: List<ExamRow> = emptyList()
     private var merged: List<MergedCourse> = emptyList()
+
+    /** 下一次需要重绘小组件的时间：下一节课/考试结束 + 1 分钟，或次日 00:05。 */
+    var nextRefreshAt: Long = Long.MAX_VALUE
+        private set
+
+    /** 空态文案：区分「今天上完了」和「当天本来就没课」。 */
+    var emptyMessage: String = "当天没有课程安排"
+        private set
 
     // 日期偏移从 prefs 读取（不依赖 intent extra，保证切换后列表即时刷新到对应日期）
 
@@ -65,7 +78,8 @@ class ScheduleDayRemoteViewsFactory(
     private data class ExamRow(
         val name: String,
         val time: String,
-        val loc: String
+        val loc: String,
+        val endAt: Long?
     )
 
     override fun onCreate() {}
@@ -101,15 +115,24 @@ class ScheduleDayRemoteViewsFactory(
             // 所选日期所在周（按开学日推算，周一基准与 App 课表一致）
             val diffDays = TimeUnit.MILLISECONDS.toDays(cal.timeInMillis - semesterStartDate)
             val currentWeek = com.buct.course.schedule.ScheduleDates.weekNumber(diffDays, semesterStartDate)
+            val now = System.currentTimeMillis()
+            val periodTimes = ScheduleSettingsManager.getInstance().apply { init(context) }.getPeriodTimes()
+            nextRefreshAt = nextDayStart()
+            emptyMessage = "当天没有课程安排"
 
-            // 所选日期的课程 → 按节次排序 → 合并连续节次
-            val todayCourses = courses
+            // 先按日期/周次取出当天全部课程，再决定是否过滤已结束的。
+            val allTodayCourses = courses
                 .filter {
                     it.course.day == selectedDay &&
                         ScheduleWeeks.parse(it.course.weeks).visibleIn(currentWeek)
                 }
                 .map { it.course }
                 .sortedBy { it.startPeriod }
+
+            val todayCourses = allTodayCourses.filter { c ->
+                dayOffset != 0 ||
+                    endOfPeriodMillis(selectedDate, c.endPeriod, periodTimes)?.let { it > now } != false
+            }
 
             merged = buildList {
                 for (c in todayCourses) {
@@ -126,40 +149,112 @@ class ScheduleDayRemoteViewsFactory(
 
             // 考试：读取成绩页持久化的考试缓存，按所选日期匹配
             // 显示朋友课表时不带考试（那是本机账号的数据，混进来会误导）
-            dayExams = emptyList()
+            val allDayExams = mutableListOf<ExamRow>()
             val examPrefs = context.getSharedPreferences("exam_cache", Context.MODE_PRIVATE)
             val examJson = if (friendJson == null) examPrefs.getString("exams", null) else null
             if (examJson != null) {
                 val arr = JSONArray(examJson)
-                dayExams = buildList {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        val time = o.optString("examTime", "")
-                        if (time.startsWith(selectedDate)) {
-                            val name = o.optString("courseName", "考试")
-                            val timeText = formatExamTime(time)
-                            val loc = buildString {
-                                val location = o.optString("location", "")
-                                val seat = o.optString("seatNumber", "")
-                                val examName = o.optString("examName", "")
-                                if (examName.isNotBlank()) {
-                                    if (location.isNotBlank() || seat.isNotBlank()) append("$examName · ")
-                                    else append(examName)
-                                }
-                                if (location.isNotBlank()) append(location)
-                                if (seat.isNotBlank()) append(" · $seat")
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val time = o.optString("examTime", "")
+                    if (time.startsWith(selectedDate)) {
+                        val name = o.optString("courseName", "考试")
+                        val timeText = formatExamTime(time)
+                        val loc = buildString {
+                            val location = o.optString("location", "")
+                            val seat = o.optString("seatNumber", "")
+                            val examName = o.optString("examName", "")
+                            if (examName.isNotBlank()) {
+                                if (location.isNotBlank() || seat.isNotBlank()) append("$examName · ")
+                                else append(examName)
                             }
-                            add(ExamRow(name, timeText, loc))
+                            if (location.isNotBlank()) append(location)
+                            if (seat.isNotBlank()) append(" · $seat")
                         }
+                        allDayExams.add(ExamRow(name, timeText, loc, endOfExamMillis(time)))
                     }
-                }.sortedBy { it.time }
+                }
+            }
+            allDayExams.sortBy { it.time }
+            dayExams = allDayExams.filter { e ->
+                dayOffset != 0 || e.endAt == null || e.endAt > now
+            }
+
+            if (dayOffset == 0) {
+                val nextEnds = buildList {
+                    allTodayCourses.mapNotNullTo(this) {
+                        endOfPeriodMillis(selectedDate, it.endPeriod, periodTimes)?.takeIf { end -> end > now }
+                    }
+                    allDayExams.mapNotNullTo(this) { it.endAt?.takeIf { end -> end > now } }
+                }
+                nextEnds.minOrNull()?.let { end ->
+                    nextRefreshAt = minOf(nextRefreshAt, end + 60_000L)
+                }
+                if (allTodayCourses.isNotEmpty() || allDayExams.isNotEmpty()) {
+                    emptyMessage = "今天的课都上完了"
+                }
             }
         } catch (e: Exception) {
             courses = emptyList()
             merged = emptyList()
             dayExams = emptyList()
+            emptyMessage = "当天没有课程安排"
+            nextRefreshAt = nextDayStart()
         }
     }
+
+    private fun endOfPeriodMillis(
+        date: String,
+        period: Int,
+        periodTimes: List<ScheduleSettingsManager.PeriodTime>
+    ): Long? {
+        val end = periodTimes.firstOrNull { it.period == period }?.endTime ?: return null
+        val hm = end.split(':')
+        val ymd = date.split('-')
+        if (hm.size != 2 || ymd.size != 3) return null
+        val hour = hm[0].toIntOrNull() ?: return null
+        val minute = hm[1].toIntOrNull() ?: return null
+        val year = ymd[0].toIntOrNull() ?: return null
+        val month = ymd[1].toIntOrNull() ?: return null
+        val day = ymd[2].toIntOrNull() ?: return null
+        return Calendar.getInstance().apply {
+            set(year, month - 1, day, hour, minute, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    /**
+     * 兼容教务/自定义考试的几种时间格式：
+     * - 2026-11-03 14:30-16:30
+     * - 2026-11-03(14:30-16:30)
+     * - 2026-11-03 14:30-2026-11-03 16:30
+     * 解析失败时返回 null，宁可不隐藏。
+     */
+    private fun endOfExamMillis(time: String): Long? {
+        val match = examTimeRange.find(time) ?: return null
+        val (year, month, day) = match.destructured
+        val endHour = match.groupValues[6].toIntOrNull() ?: return null
+        val endMinute = match.groupValues[7].toIntOrNull() ?: return null
+        val startHour = match.groupValues[4].toIntOrNull() ?: return null
+        val cal = Calendar.getInstance().apply {
+            set(year.toIntOrNull() ?: return null, (month.toIntOrNull() ?: return null) - 1,
+                day.toIntOrNull() ?: return null, endHour, endMinute, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        // 跨午夜（23:00-01:00）按第二天处理
+        if (endHour * 60 + endMinute < startHour * 60 + (match.groupValues[5].toIntOrNull() ?: 0)) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return cal.timeInMillis
+    }
+
+    private fun nextDayStart(): Long = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 5)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
 
     /** 本机账号课表：实例配置的账号优先，否则跟随当前账号。 */
     private fun loadOwnScheduleJson(): String? {
@@ -185,9 +280,17 @@ class ScheduleDayRemoteViewsFactory(
     }
 
     private fun formatExamTime(time: String): String {
-        // "2026-11-03 14:30-16:30" → "14:30-16:30"（保留完整也行）
+        // 2026-11-03(14:30-16:30) / 2026-11-03 14:30-16:30 → 14:30-16:30
+        val match = examTimeRange.find(time)
+        if (match != null) {
+            val g = match.groupValues
+            return "${g[4]}:${g[5]}-${g[6]}:${g[7]}"
+        }
         val idx = time.indexOf(' ')
-        return if (idx > 0) time.substring(idx + 1) else time
+        if (idx > 0) return time.substring(idx + 1)
+        val left = time.indexOf('(')
+        if (left >= 0 && time.endsWith(")")) return time.substring(left + 1, time.length - 1)
+        return time
     }
 
     override fun onDestroy() {}
@@ -211,7 +314,7 @@ class ScheduleDayRemoteViewsFactory(
         if (dayExams.isEmpty() && merged.isEmpty()) {
             // 空态
             val views = RemoteViews(context.packageName, R.layout.widget_schedule_day_row)
-            views.setTextViewText(R.id.item_name, "当天没有课程安排")
+            views.setTextViewText(R.id.item_name, emptyMessage)
             views.setTextViewText(R.id.item_time, "")
             views.setTextViewText(R.id.item_loc, "")
             views.setTextColor(R.id.item_name, if (isDarkMode) Color.WHITE else Color.BLACK)

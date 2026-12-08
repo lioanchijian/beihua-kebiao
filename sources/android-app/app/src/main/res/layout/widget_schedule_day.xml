@@ -7,7 +7,7 @@
     android:background="#80000000"
     android:padding="8dp">
 
-    <!-- 标题栏 -->
+    <!-- 标题栏（可在小组件配置里隐藏） -->
     <TextView
         android:id="@+id/widget_title"
         android:layout_width="match_parent"
@@ -19,23 +19,13 @@
         android:gravity="center"
         android:paddingBottom="4dp" />
 
-    <!-- 日期栏：9月23日 · 周三 · 第4周 -->
-    <TextView
-        android:id="@+id/widget_day_info"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="今天"
-        android:textSize="12sp"
-        android:textColor="#FFFFFF"
-        android:gravity="center"
-        android:paddingBottom="4dp" />
-
-    <!-- 日期导航：◀ 回到今天 ▶ -->
+    <!-- 日期导航合并成一行：◀ 9月23日 · 周三 · 第4周 ▶，点中间日期回到今天 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingBottom="8dp">
+        android:gravity="center_vertical"
+        android:paddingBottom="6dp">
 
         <TextView
             android:id="@+id/widget_prev_day"
@@ -45,22 +35,24 @@
             android:textSize="14sp"
             android:textColor="#FFFFFF"
             android:gravity="center"
-            android:paddingLeft="12dp"
-            android:paddingTop="4dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="4dp" />
+            android:paddingLeft="8dp"
+            android:paddingTop="2dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="2dp" />
 
         <TextView
-            android:id="@+id/widget_back_today"
+            android:id="@+id/widget_day_info"
             android:layout_width="0dp"
             android:layout_weight="1"
             android:layout_height="wrap_content"
-            android:text="回到今天"
-            android:textSize="11sp"
+            android:text="今天"
+            android:textSize="12sp"
             android:textColor="#FFFFFF"
             android:gravity="center"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp" />
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp" />
 
         <TextView
             android:id="@+id/widget_next_day"
@@ -70,10 +62,10 @@
             android:textSize="14sp"
             android:textColor="#FFFFFF"
             android:gravity="center"
-            android:paddingLeft="12dp"
-            android:paddingTop="4dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="4dp" />
+            android:paddingLeft="8dp"
+            android:paddingTop="2dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="2dp" />
 
     </LinearLayout>
 

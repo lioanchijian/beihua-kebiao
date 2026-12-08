@@ -1428,7 +1428,7 @@ fun ScheduleGrid(
     // 显式设过高度就不再按文字量撑高，否则用户把格子调小也看不到效果
     val customPeriodHeight = com.buct.course.manager.ScheduleSettingsManager.getInstance().periodHeight > 0
     val periodHeight = rememberCoursePeriodHeight(
-        courses, dayColumnWidthPx, schedulePeriodHeight(), fixed = customPeriodHeight
+        courses, dayColumnWidthPx, schedulePeriodHeight(), fixed = customPeriodHeight, large = dayOnly != null
     )
     val totalHeight = periodHeight * periodCount
     val darkGrid = com.buct.course.ui.system.rememberGlassDarkTheme()
@@ -1749,7 +1749,9 @@ private fun rememberCoursePeriodHeight(
     columnWidthPx: Int,
     minimum: Dp,
     /** true = 用户显式设了高度，按固定值渲染，不再按文字量撑高（要的就是紧凑）。 */
-    fixed: Boolean = false
+    fixed: Boolean = false,
+    /** 日视图字体更大，教师可能一行就够；周视图用两行并参与高度计算。 */
+    large: Boolean = false
 ): Dp {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer(cacheSize = 128)
@@ -1766,7 +1768,14 @@ private fun rememberCoursePeriodHeight(
                 val locationHeight = if (course.location.isNotBlank()) measurer.measure(
                     course.location, courseLocationStyle(style, duration), constraints = Constraints(maxWidth = contentWidth)
                 ).size.height else 0
-                val informationHeight = locationHeight + if (hasStatus) 11.dp.roundToPx() else 0
+                val teacherHeight = if (course.teacher.isNotBlank()) measurer.measure(
+                    course.teacher,
+                    courseTeacherStyle(style, large),
+                    maxLines = if (large) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    constraints = Constraints(maxWidth = contentWidth)
+                ).size.height else 0
+                val informationHeight = locationHeight + teacherHeight + if (hasStatus) 11.dp.roundToPx() else 0
                 // Includes card insets, content padding, inter-line gap and rounding slack.
                 val required = name.size.height + informationHeight + 9.dp.toPx()
                 rowHeight = maxOf(rowHeight, ceil(required / duration))
@@ -2010,14 +2019,15 @@ fun CourseCard(course: ScheduleCourseUi, onClick: () -> Unit, large: Boolean = f
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                if (large && course.teacher.isNotBlank()) {
+                if (course.teacher.isNotBlank()) {
                     Text(
                         text = course.teacher,
                         modifier = Modifier.fillMaxWidth().testTag("schedule-teacher-${course.id}"),
                         style = courseTeacherStyle(MaterialTheme.typography.labelSmall, large),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = if (large) 1 else 2,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = true
                     )
                 }
 
