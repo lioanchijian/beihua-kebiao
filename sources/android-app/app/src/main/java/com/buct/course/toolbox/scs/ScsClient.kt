@@ -73,7 +73,7 @@ class ScsClient {
         const val SCS_COMMON_LOGIN_SERVICE = "https://scs.buct.edu.cn/commonLogin"
         private const val APP_SOURCE = "yfdop"
         private const val APP_VERSION = "1.0.0"
-        private const val DEVICE_ID = "buct-one-android"
+        private const val DEVICE_ID = "buctkb-android"
         private const val UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
