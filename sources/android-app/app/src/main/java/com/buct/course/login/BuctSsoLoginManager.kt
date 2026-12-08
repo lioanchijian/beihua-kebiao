@@ -1,6 +1,5 @@
 package com.buct.course.login
 
-import android.os.Environment
 import com.buct.course.model.SchoolConfig
 import okhttp3.Call
 import okhttp3.Callback
@@ -13,7 +12,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import android.util.Base64
-import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
@@ -57,16 +55,6 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
         fun onInvalidCredentials()
         fun onCaptchaRequired(pngBytes: ByteArray, message: String)
         fun onError(message: String)
-    }
-
-    /** 通行密钥注册链路调试：把登录 302 链的关键节点追加写入 /sdcard/Download/login_chain.txt */
-    private fun writeLoginChainLog(tag: String, url: String, info: String) {
-        try {
-            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val f = File(dir, "login_chain.txt")
-            f.appendText("$tag | $url | $info\n")
-        } catch (_: Exception) {
-        }
     }
 
     /** 通行密钥注册专用：密码登录 sidportal，成功后停在 sidportal（不跟教务） */
@@ -562,7 +550,6 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
             response.use {
                 if (it.isRedirect) {
                     if (attempt.stopAtSidPortal) {
-                        writeLoginChainLog("POST_302", url.toString(), "loc=" + (it.header("Location") ?: "none"))
                         // sidportal 的 SESSION/SOURCEID_TGC/rg_objectid 已在 302 响应中种下。
                         // 2026-10-20 浏览器/独立请求实证：此时直接 GET /account 就能建立通行密钥管理上下文；
                         // 继续跟随教务或 admin-client OAuth ticket 反而会丢失可用的 sidportal 会话上下文。
@@ -928,25 +915,9 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
         }
     }
 
-    /**
-     * 把统一认证会话（含 TGC）交给 [BuctWebVpn] 持久化——「一次登录，全站通行」的根凭据。
-     *
-     * 之后 WebVPN 换票、财务 / 校园卡等模块的自动登录都读它；登录页与静默续期都经过 [succeed]。
-     */
-    private fun exportSidPortalSession(attempt: LoginAttempt) {
-        runCatching {
-            val sidCookie = attempt.cookieJar.cookieHeaderFor(
-                attempt.portalUrl.newBuilder().encodedPath("/login").query(null).build(),
-                setByHost = attempt.portalUrl.host
-            ).split("; ").filter { it.isNotBlank() && !it.startsWith("rememberMe=") }.joinToString("; ")
-            if (sidCookie.isNotBlank()) BuctWebVpn.updateSidCookies(sidCookie)
-        }
-    }
-
     private fun succeed(attempt: LoginAttempt, cookie: String) {
         if (!attempt.completed.compareAndSet(false, true)) return
         detach(attempt)
-        exportSidPortalSession(attempt)
         attempt.eraseSensitiveState(clearCookies = true)
         attempt.callback.onSuccess(cookie)
     }

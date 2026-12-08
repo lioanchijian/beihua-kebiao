@@ -6,3 +6,7 @@ app/build/
 private/
 memory/
 assets/source-screenshots/
+
+sources/android-app/build/
+sources/android-app/app/build/
+sources/android-app/local.properties

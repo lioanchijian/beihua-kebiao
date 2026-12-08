@@ -246,7 +246,7 @@ fun CookieWebViewScreen(
                             setSupportZoom(true)
                             builtInZoomControls = true
                             displayZoomControls = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             userAgentString = "Mozilla/5.0 (Linux; Android 10; SM-G981B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.162 Mobile Safari/537.36"
                         }
 
@@ -254,7 +254,7 @@ fun CookieWebViewScreen(
                         val webViewInstance = this
                         CookieManager.getInstance().apply {
                             setAcceptCookie(true)
-                            setAcceptThirdPartyCookies(webViewInstance, true)
+                            setAcceptThirdPartyCookies(webViewInstance, false)
                         }
 
                         webViewClient = object : WebViewClient() {

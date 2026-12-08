@@ -31,11 +31,14 @@ object AcademicStudyBridge {
         .distinct().sortedDescending()
 
     fun stats(report: AcademicGradeReport): OverallStatsUi {
-        val graded = report.grades.mapNotNull { item ->
-            val credit = item.credits.toDoubleOrNull() ?: return@mapNotNull null
-            val point = item.gradePoint.toDoubleOrNull() ?: return@mapNotNull null
-            credit to point
-        }
+        val gradeItems = report.grades.map(::grade)
+        val graded = gradeItems
+            .filterNot { com.buct.course.ui.screen.isGpaExcludedGrade(it) }
+            .mapNotNull { item ->
+                val credit = item.credits.toDoubleOrNull() ?: return@mapNotNull null
+                val point = com.buct.course.ui.screen.effectiveGradePoint(item) ?: return@mapNotNull null
+                credit to point
+            }
         val weightedCredits = graded.sumOf { it.first }
         val gpa = report.gradePointAverage.ifBlank {
             if (weightedCredits > 0) String.format(Locale.ROOT, "%.2f", graded.sumOf { it.first * it.second } / weightedCredits) else "--"

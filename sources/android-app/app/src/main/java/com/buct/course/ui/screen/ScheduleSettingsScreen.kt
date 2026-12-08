@@ -101,9 +101,7 @@ fun ScheduleSettingsScreen(
     customCourses: List<ScheduleSettingsManager.CustomCourse> = emptyList(),
     onAddCustomCourse: (() -> Unit)? = null,
     onEditCustomCourse: (String) -> Unit = {},
-    onSyncSchedule: (() -> Unit)? = null,
-    /** 「同步课表」行的副标题：当前学期 + 上次同步时间 + 课程条数 */
-    syncSubtitle: String? = null
+    onSyncSchedule: (() -> Unit)? = null
 ) {
     var periodCount by remember { mutableStateOf(manager.periodCount) }
     var storedPeriodTimes by remember { mutableStateOf(periodTimesOverride ?: manager.getPeriodTimes()) }
@@ -320,7 +318,7 @@ fun ScheduleSettingsScreen(
 
                     if (onSyncSchedule != null) {
                         InsetGroupedSection(header = "课表数据") {
-                            InsetGroupedRow(title = "同步课表", subtitle = syncSubtitle ?: "从教务系统更新正在查看的学期",
+                            InsetGroupedRow(title = "同步课表", subtitle = "从教务系统更新正在查看的学期",
                                 showDivider = false, onClick = onSyncSchedule)
                         }
                     }

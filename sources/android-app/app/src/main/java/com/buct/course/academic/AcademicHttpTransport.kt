@@ -81,8 +81,6 @@ class AcademicHttpTransport(
             ensureAllowed(parsed)
             val builder = Request.Builder().url(parsed).header("Accept", "text/html,application/json,*/*;q=0.8")
                 .header("User-Agent", USER_AGENT)
-                // 课表/成绩这类查询必须拿教务当前数据：明确告诉中间代理不要回缓存。
-                .header("Cache-Control", "no-cache").header("Pragma", "no-cache")
             if (ajax) builder.header("X-Requested-With", "XMLHttpRequest")
             if (referer != null) builder.header("Referer", referer)
             if (currentMethod == "POST") builder.post(body ?: FormBody.Builder().build()) else builder.get()
@@ -161,9 +159,6 @@ class AcademicHttpTransport(
         private const val MAX_BODY_BYTES = 5 * 1024 * 1024
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         private fun defaultClient(cookieJar: okhttp3.CookieJar) = OkHttpClient.Builder().cookieJar(cookieJar)
-            .dns(com.buct.course.login.BuctDns)
-            .addInterceptor(com.buct.course.login.BuctWebVpnInterceptor())
-            .addNetworkInterceptor(com.buct.course.login.BuctWebVpnNetworkInterceptor())
             .retryOnConnectionFailure(false)
             .followRedirects(false).followSslRedirects(false).connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()

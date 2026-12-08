@@ -188,7 +188,7 @@ fun CourseDetailContent(
                     }
                     Spacer(Modifier.height(2.dp))
                 }
-                if (course.isCustom) {
+                if (course.isCustom || !course.isCustom) {
                     Box(Modifier.fillMaxWidth().padding(top = if (compactHeight) 8.dp else 12.dp,
                         bottom = if (compactHeight) 10.dp else 14.dp).moduleEntrance(3, entrance)) {
                         SystemPrimaryButton("编辑课程", onEdit, Modifier.fillMaxWidth().testTag("course-detail-edit"),

@@ -50,18 +50,9 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
         super.attachBaseContext(com.buct.course.manager.AppThemeCoordinator.wrapContext(newBase))
     }
 
-    /** 登录成功即把所有子系统会话点亮；研究生账号在 SessionKeeper 内部跳过，保留单独弹窗。 */
-    private fun renewSessionsAfterLogin() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { com.buct.course.portal.SessionKeeper.renewNow(this@LoginActivity) }
-                .onFailure { android.util.Log.w("SessionKeeper", "登录后立即续期失败: ${it.message}") }
-        }
-    }
-
     companion object {
         private const val TAG = "LoginActivity"
         const val EXTRA_RETURN_TO_CALLER = "return_to_caller"
-        const val EXTRA_WEBVPN_AUTH_MODE = "webvpn_auth_mode"
     }
 
     private var isLoading by mutableStateOf(false)
@@ -145,11 +136,6 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
         
         // Initialize UserManager with context for SharedPreferences
         UserManager.getInstance().init(this)
-        // 调试包可用 adb 直接进演示模式做 UI 验收；正式包不响应这个 extra。
-        if (BuildConfig.DEBUG && intent.getBooleanExtra("demo_mode", false)) {
-            handleDemoMode()
-            return
-        }
         selectedLoginSchool = UserManager.getInstance().currentSchool
         
             // 🔄 每次启动 App 都同步云端激活配置（获取最新的 max_students）
@@ -333,7 +319,6 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                 Toast.LENGTH_SHORT
             ).show()
             
-            renewSessionsAfterLogin()
             startActivity(Intent(this@LoginActivity, MainActivity::class.java))
             finish()
         }
@@ -1057,7 +1042,6 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
         if (intent.getBooleanExtra(EXTRA_RETURN_TO_CALLER, false)) {
             setResult(RESULT_OK)
         } else {
-            renewSessionsAfterLogin()
             startActivity(Intent(this@LoginActivity, MainActivity::class.java))
         }
         finish()
@@ -1101,23 +1085,6 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                     isLoading = false
                     Log.d(TAG, "密码登录成功")
                     pendingPasswordLogin = true
-                    // 一次登录，全站通行：后台用 TGC 建好各系统会话，不阻塞进入主页
-                    val (ssoTgc, ssoRest) = com.buct.course.portal.PortalSsoManager.parseTgc(cookie)
-                    if (ssoTgc.isNotBlank()) {
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            runCatching {
-                                com.buct.course.portal.PortalSsoManager.loginAll(
-                                    store = com.buct.course.academic.AcademicGatewayFactory.sessionStore(),
-                                    schoolId = school.id,
-                                    accountKey = com.buct.course.academic.AcademicGatewayFactory.accountKey(school, username),
-                                    tgc = ssoTgc,
-                                    sidCookies = ssoRest,
-                                    userId = username
-                                )
-                            }.onSuccess { Log.d(TAG, "全站 SSO：${it.summary}") }
-                                .onFailure { Log.w(TAG, "全站 SSO 失败", it) }
-                        }
-                    }
                     // 复用现有验证流程
                     lifecycleScope.launch {
                         try {

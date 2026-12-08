@@ -316,11 +316,6 @@ class PasswordLoginManager : PasswordLoginGateway {
                     // 记录响应信息用于调试
                     Log.d(TAG, "Login response: code=$code, url=${response.request.url}")
                     val setCookies = response.headers("Set-Cookie")
-                    if (setCookies.isNotEmpty()) {
-                        for (sc in setCookies) {
-                            Log.d(TAG, "Login Set-Cookie: $sc")
-                        }
-                    }
 
                     if (code == 302) {
                         // 登录成功 - 从响应头和CookieJar合并提取完整Cookie

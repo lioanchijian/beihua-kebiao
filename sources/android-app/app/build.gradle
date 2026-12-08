@@ -135,6 +135,14 @@ android {
             minifyEnabled false
             debuggable true
         }
+        // 仅用于不改动本机正式包、不覆盖用户数据的并存验证；不参与发布。
+        verify {
+            initWith debug
+            applicationIdSuffix '.verify'
+            versionNameSuffix '-verify'
+            matchingFallbacks = ['debug']
+            signingConfig signingConfigs.debug
+        }
         uiPreview {
             initWith debug
             applicationIdSuffix '.uipreview'
@@ -176,6 +184,7 @@ android {
 }
 
 dependencies {
+    implementation 'com.amap.api:map2d:6.0.0'
     // Core AndroidX
     implementation 'androidx.core:core-ktx:1.12.0'
     implementation 'androidx.appcompat:appcompat:1.6.1'

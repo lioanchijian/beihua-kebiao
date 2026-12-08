@@ -32,14 +32,8 @@ class UpdateManager(private val context: Context) {
         // 更新清单：域名优先，IP 作为备用（新旧服务器都保留）
         // 只保留 HTTPS 源：明文 HTTP 会被中间人替换成恶意 version.json，
         // 一旦配合自动下载安装就是远程代码执行。IP 直连源已移除。
-        // downloadUrlIp（明文 HTTP）已移除，只保留 HTTPS 源。
-        //
-        // 1.0.9.19 起先读 version-latest.json：老版本（<=1.0.9.18）仍读 version.json，
-        // 服务器把 version.json 固定指向 1.0.9.19 签名迁移桥接包；桥接版才能继续读
-        // version-latest.json 拿到后续正式签名版。旧路径放在最后只作兜底，正常不会用到。
+        // downloadUrlIp（明文 HTTP）已移除，只保留 HTTPS 源
         private val VERSION_URLS = listOf(
-            "https://buctkb.cn/version-latest.json",
-            "https://www.buctkb.cn/version-latest.json",
             "https://buctkb.cn/version.json",
             "https://www.buctkb.cn/version.json"
         )
@@ -315,7 +309,7 @@ class UpdateManager(private val context: Context) {
      *
      * 双重校验，缺一不可：
      * 1. 与 version.json 里的 sha256 比对——防止下载被替换/截断（老版本完全没校验）；
-     * 2. 签名证书必须能接到当前应用：当前证书相同，或下载包的 v3 历史链里包含当前证书——防止有人塞一个同包名的其他签名包，同时兼容正式签名轮换。
+     * 2. 签名证书必须和当前应用一致——防止有人塞一个同包名的其他签名包。
      */
     private fun verifyDownloadedApk(file: File, expectedSha256: String): Boolean {
         if (!file.exists() || file.length() <= 0L) {
@@ -354,18 +348,6 @@ class UpdateManager(private val context: Context) {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /**
-     * 签名校验：允许 v3 密钥轮换。
-     *
-     * 直接比较「下载包当前证书 == 本机当前证书」只能通过桥接版；桥接版把本机
-     * 旧证书升级到新证书后，旧更新器仍会拒绝新包。这里改为：
-     * 1. 下载包当前证书与本机当前证书相同；或
-     * 2. 下载包的 signingCertificateHistory 里包含本机当前证书。
-     *
-     * 第 2 条正好覆盖「桥接版（旧 debug 证书）检查 1.0.9.20（新证书 + lineage）」：
-     * 新包的当前证书是新证书，但历史链里保留旧 debug 证书，桥接版因此放行。
-     * Android 7/8 没有 signingCertificateHistory，仍按 v2 旧证书做精确比较。
-     */
     private fun signatureMatchesHostApp(file: File): Boolean = runCatching {
         val pm = context.packageManager
         val archive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -385,43 +367,20 @@ class UpdateManager(private val context: Context) {
             pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNATURES)
         }
 
-        fun fingerprint(signature: android.content.pm.Signature): String =
-            java.security.MessageDigest.getInstance("SHA-256")
-                .digest(signature.toByteArray())
-                .joinToString("") { "%02x".format(it) }
-
-        /** @return Pair(当前签名证书集合, 历史签名证书集合)；Android 7/8 历史为空。 */
-        fun fingerprints(info: android.content.pm.PackageInfo): Pair<Set<String>, Set<String>> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val signingInfo = info.signingInfo ?: return emptySet<String>() to emptySet()
-                val current = signingInfo.apkContentsSigners.map(::fingerprint).toSet()
-                val history = runCatching {
-                    // 多签名 APK 没有轮换历史；单签名才读取 lineage。
-                    if (signingInfo.hasMultipleSigners()) emptyList()
-                    else signingInfo.signingCertificateHistory.toList()
-                }.getOrDefault(emptyList())
-                    .map(::fingerprint)
-                    .toSet()
-                return current to history
+        fun certOf(info: android.content.pm.PackageInfo): String? {
+            val bytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
             } else {
                 @Suppress("DEPRECATION")
-                val current = info.signatures?.map(::fingerprint)?.toSet().orEmpty()
-                return current to emptySet()
-            }
+                info.signatures?.firstOrNull()?.toByteArray()
+            } ?: return null
+            return java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
         }
 
-        val (archiveCurrent, archiveHistory) = fingerprints(archive)
-        val (selfCurrent, _) = fingerprints(self)
-
-        val matched = archiveCurrent.any { it in selfCurrent } ||
-            archiveHistory.any { it in selfCurrent }
-        if (!matched) {
-            Log.w(
-                TAG,
-                "签名不匹配: archiveCurrent=$archiveCurrent archiveHistory=$archiveHistory self=$selfCurrent"
-            )
-        }
-        matched
+        val a = certOf(archive)
+        val b = certOf(self)
+        a != null && b != null && a == b
     }.getOrDefault(false)
 
     /** 给用户一个可见提示（下载/校验失败的场景不能静默）。 */

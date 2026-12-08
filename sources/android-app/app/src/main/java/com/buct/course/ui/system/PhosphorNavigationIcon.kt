@@ -35,9 +35,8 @@ fun PhosphorNavigationIcon(
         val fill = tint.copy(alpha = tint.alpha * (0.08f + 0.16f * weight))
         scale(size.width / 256f, size.height / 256f, Offset.Zero) {
             when (spec) {
-                AppSymbolSpec.Courses -> drawBooks(t, tint, fill)
+                AppSymbolSpec.Toolbox -> drawToolboxGrid(t, tint, fill)
                 AppSymbolSpec.Schedule -> drawCalendar(t, tint, fill)
-                AppSymbolSpec.Grab -> drawLightning(t, tint, fill)
                 AppSymbolSpec.Friends -> drawPeople(t, tint, fill)
                 AppSymbolSpec.Grades -> drawChart(t, tint, fill)
                 AppSymbolSpec.Settings -> drawSliders(t, tint, fill)
@@ -47,6 +46,34 @@ fun PhosphorNavigationIcon(
 }
 
 private val outlineStroke = Stroke(16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+/** 「工具箱」：四宫格。选中时四格填淡色，和其余 duotone 图标保持同一套填充语义。 */
+private fun DrawScope.drawToolboxGrid(t: Float, tint: Color, fill: Color) {
+    val lift = (1f - t) * 6f
+    val size = 74f
+    val gap = 22f
+    val startX = 42f
+    val startY = 42f + lift
+    for (row in 0..1) {
+        for (col in 0..1) {
+            val left = startX + col * (size + gap)
+            val top = startY + row * (size + gap)
+            drawRoundRect(
+                color = fill,
+                topLeft = Offset(left, top),
+                size = Size(size, size),
+                cornerRadius = CornerRadius(20f, 20f)
+            )
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(left, top),
+                size = Size(size, size),
+                cornerRadius = CornerRadius(20f, 20f),
+                style = outlineStroke
+            )
+        }
+    }
+}
 
 /**
  * 「好友」图标：两个头 + 两段肩线，笔画体系与其它 Phosphor 图标一致（16f 线宽）。

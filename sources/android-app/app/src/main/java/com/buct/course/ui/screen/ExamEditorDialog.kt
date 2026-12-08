@@ -51,6 +51,7 @@ fun ExamEditorDialog(
 ) {
     val formatter = remember { SimpleDateFormat("M月d日 HH:mm", Locale.CHINA) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val editingRemote = existing?.remoteKey?.isNotBlank() == true
 
     var title by remember { mutableStateOf(existing?.title.orEmpty()) }
     var course by remember { mutableStateOf(existing?.course.orEmpty()) }
@@ -92,7 +93,11 @@ fun ExamEditorDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = if (existing == null) "添加考试" else "编辑考试",
+                text = when {
+                    existing == null -> "添加考试"
+                    editingRemote -> "编辑教务考试"
+                    else -> "编辑考试"
+                },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
@@ -109,7 +114,7 @@ fun ExamEditorDialog(
         dismissButton = {
             if (existing != null && onDelete != null) {
                 SystemSecondaryButton(
-                    text = "删除",
+                    text = if (editingRemote) "恢复教务原样" else "删除",
                     onClick = { onDelete(existing) },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -129,6 +134,13 @@ fun ExamEditorDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (editingRemote) {
+                Text(
+                    text = "修改只保存在本机，不会写回教务系统；点「恢复教务原样」可撤销。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             SectionLabel("快速填充")
             Row(
                 modifier = Modifier

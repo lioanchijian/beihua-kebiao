@@ -33,16 +33,6 @@ class AcademicCookieJar : CookieJar {
 
     fun clear() = synchronized(lock) { cookies.clear() }
     fun retire() = synchronized(lock) { retired = true; cookies.clear() }
-
-    /** 取指定域名的 Cookie 头，供 WebVPN 换票等跨域场景使用。 */
-    fun cookieHeaderFor(host: String): String {
-        val url = "https://${host.trim().lowercase()}/".toHttpUrlOrNull() ?: return ""
-        return synchronized(lock) {
-            cookies.removeAll { it.expiresAt <= System.currentTimeMillis() }
-            cookies.filter { it.matches(url) }
-                .joinToString("; ") { "${it.name}=${it.value}" }
-        }
-    }
 }
 
 class AcademicSession internal constructor(
@@ -78,9 +68,6 @@ class AcademicSession internal constructor(
 
     fun cookieHeader(): String = (baseUrl.trimEnd('/') + "/").toHttpUrlOrNull()?.let { cookies.loadForRequest(it) }
         ?.joinToString("; ") { "${it.name}=${it.value}" }.orEmpty()
-
-    /** sidportal 统一身份认证域的 Cookie，用于 WebVPN 换票。 */
-    fun sidPortalCookieHeader(): String = cookies.cookieHeaderFor("sidportal.buct.edu.cn")
 
     suspend fun <T> withProtocolLock(block: suspend () -> T): T {
         requireActive()

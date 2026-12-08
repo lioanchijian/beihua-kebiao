@@ -709,8 +709,10 @@ fun GradesRoute() {
     val displayExamList = remember(examList, localExamRevision) {
         com.buct.course.ui.screen.mergeExamsWithLocal(context, examList)
     }
-    LaunchedEffect(displayExamList) {
-        com.buct.course.ui.screen.ExamScheduleSharedCache.examList = displayExamList
+    LaunchedEffect(examList) {
+        // 这里必须存“教务原始列表”，课表页会自己再合并本地覆盖；
+        // 若存合并后的列表，本地自建考试会被重复追加。
+        com.buct.course.ui.screen.ExamScheduleSharedCache.examList = examList
     }
     var showExamEditor by remember { mutableStateOf(false) }
     var editingExam by remember { mutableStateOf<com.buct.course.model.CustomExam?>(null) }
@@ -740,12 +742,31 @@ fun GradesRoute() {
         },
         onEditExam = { item ->
             val id = item.id
-            if (id.isNotBlank()) {
-                val target = com.buct.course.manager.CustomExamStore.get(context, id)
-                if (target != null) {
-                    editingExam = target
-                    showExamEditor = true
+            val target = when {
+                id.isNotBlank() -> com.buct.course.manager.CustomExamStore.get(context, id)
+                item.remoteKey.isNotBlank() -> {
+                    // 已经被编辑过的教务考试：继续编辑同一条本地覆盖。
+                    com.buct.course.manager.CustomExamStore.list(context)
+                        .firstOrNull { it.remoteKey == item.remoteKey }
+                        ?: run {
+                            val range = parseExamTimeRange(item.examTime)
+                            com.buct.course.model.CustomExam(
+                                title = item.examName.ifBlank { "考试" },
+                                course = item.courseName,
+                                startAt = range?.first ?: 0L,
+                                endAt = range?.second ?: 0L,
+                                location = item.location,
+                                seat = item.seatNumber,
+                                tag = item.examName.ifBlank { "考试" },
+                                remoteKey = item.remoteKey
+                            )
+                        }
                 }
+                else -> null
+            }
+            if (target != null) {
+                editingExam = target
+                showExamEditor = true
             }
         },
         onRefresh = {
@@ -1237,7 +1258,7 @@ private object GradesLogic {
         val gpaGrades = grades.filterNot { com.buct.course.ui.screen.isGpaExcludedGrade(it) }
         gpaGrades.forEach { g ->
             val c = g.credits.toDoubleOrNull() ?: 0.0
-            val gps = g.gpa.toDoubleOrNull() ?: 0.0
+            val gps = com.buct.course.ui.screen.effectiveGradePoint(g) ?: return@forEach
             totalCredits += c
             weightedGPA += c * gps
             
@@ -1441,8 +1462,23 @@ private fun loadOverallLocal(context: android.content.Context): List<GradeItemUi
     val arr = org.json.JSONArray(raw); return (0 until arr.length()).map { gradeFromJson(arr.getJSONObject(it)) }
 }
 
-private fun saveExamsLocal(context: android.content.Context, list: List<ExamItemUi>) {
-    val arr = org.json.JSONArray()
+/**
+ * 把教务考试时间解析成起止时间戳，供考试编辑器预填。
+ * 兼容 `2027-01-11 14:30-16:30` 与 `2027-01-11(14:30-16:30)`。
+ */
+private fun parseExamTimeRange(raw: String): Pair<Long, Long>? {
+    val match = Regex("""(\d{4}-\d{2}-\d{2})[ (]?(\d{2}:\d{2})-(\d{2}:\d{2})""").find(raw) ?: return null
+    val date = match.groupValues[1]
+    val startText = match.groupValues[2]
+    val endText = match.groupValues[3]
+    val formatter = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA).apply { isLenient = false }
+    val start = runCatching { formatter.parse("$date $startText")?.time }.getOrNull() ?: return null
+    var end = runCatching { formatter.parse("$date $endText")?.time }.getOrNull() ?: start
+    if (end <= start) end += 24 * 60 * 60 * 1000L
+    return start to end
+}
+
+private fun saveExamsLocal(context: android.content.Context, list: List<ExamItemUi>) {    val arr = org.json.JSONArray()
     list.forEach { e ->
         arr.put(org.json.JSONObject().apply {
             put("courseName", e.courseName); put("examTime", e.examTime); put("location", e.location)

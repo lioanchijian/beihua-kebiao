@@ -1,10 +1,10 @@
 {
-  "versionCode": 111,
-  "versionName": "1.0.9.21",
-  "releaseNotes": "新增统一「工具箱」，把作业与 DDL、第二课堂、校园卡、实践教学、空闲教室、选课抢课、体测、校园邮箱、校内资讯、图书借阅、校园网费、财务、北化在线和教务消息接入同一页。工具箱新增「教务消息」，自动同步调停补课提醒和教务公告；校园卡恢复身份证后 6 位自动登录；作业支持 Excel / CSV 批量导入；财务查询接入工具箱；恢复 WebVPN 上游换票逻辑。",
+  "versionCode": 112,
+  "versionName": "1.0.9.22",
+  "releaseNotes": "课表页新增学年切换，可在「第 X 周」右侧选择其他学年；成绩页新增 4.33 制目标绩点测算，可预估剩余学分需要达到的平均绩点；教务考试支持在本机编辑并恢复教务原样；第二课堂卡片直接显示上一学期成绩；工具箱支持速览和右上角刷新，单个模块超时不会阻塞其他模块；修复目标绩点输入框被键盘遮挡、输入时页面重建跳回课表和校园卡自动登录偶发失败的问题；修复 release 版校园跑地图因 R8 混淆高德 SDK 导致的卡死和闪退问题。",
   "downloadUrl": "https://buctkb.cn/download/beihua-kebiao-latest.apk",
   "forceUpdate": false,
-  "sha256": "38D582508146C5AE98E629BEBE913DD1F6C71DC66F9D03DB56F376179698CB41",
+  "sha256": "B1D2E0353E98D67BB3D3115CD66AE13E81539E8F1333B6A7B5E1A31D8B78049D",
   "downloadSources": [
     {
       "name": "官网",
@@ -12,11 +12,11 @@
     },
     {
       "name": "官网直链",
-      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.21.apk"
+      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.22.apk"
     },
     {
       "name": "备用官网",
-      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.21.apk"
+      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.22.apk"
     }
   ]
 }

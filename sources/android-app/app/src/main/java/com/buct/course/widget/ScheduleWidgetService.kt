@@ -116,7 +116,7 @@ class ScheduleRemoteViewsFactory(
     private fun loadOwnScheduleJson(): String? {
         val instanceAccount = WidgetConfigStore.accountKey(context, appWidgetId)
         val account = instanceAccount ?: UserManager.getInstance().currentAccountStorageKey
-        val school = UserManager.getInstance().currentSchool?.id ?: "buct"
+        val school = WidgetAccountResolver.schoolIdFor(context, instanceAccount)
 
         val prefs = context.getSharedPreferences("schedule_cache", Context.MODE_PRIVATE)
         val baseKey = "schedule_${account}_${school}"

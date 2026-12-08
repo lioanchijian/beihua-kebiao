@@ -223,25 +223,21 @@ sealed class BottomNavItem(
     val route: String get() = page.route
     val label: String get() = page.label
     val icon: ImageVector get() = symbol.outline
-    object Courses : BottomNavItem(StartupPage.Courses, AppSymbolSpec.Courses)
+    object Toolbox : BottomNavItem(StartupPage.Toolbox, AppSymbolSpec.Toolbox)
     object Schedule : BottomNavItem(StartupPage.Schedule, AppSymbolSpec.Schedule)
-    object Grab : BottomNavItem(StartupPage.Grab, AppSymbolSpec.Grab)
     object Friends : BottomNavItem(StartupPage.Friends, AppSymbolSpec.Friends)
     object Grades : BottomNavItem(StartupPage.Grades, AppSymbolSpec.Grades)
     object Settings : BottomNavItem(StartupPage.Settings, AppSymbolSpec.Settings)
 
     companion object {
-        // 导航顺序：课表放正中间（主要使用课表功能）；抢课已并入课程页的二级目录
-        val entries: List<BottomNavItem> get() = listOf(Courses, Friends, Schedule, Grades, Settings)
+        // 导航顺序：课表放正中间（主要使用课表功能）；课程与抢课收进工具箱。
+        val entries: List<BottomNavItem> get() = listOf(Toolbox, Friends, Schedule, Grades, Settings)
 
         fun of(page: StartupPage): BottomNavItem = when (page) {
-            StartupPage.Courses -> Courses
+            StartupPage.Toolbox -> Toolbox
             StartupPage.Schedule -> Schedule
-            // 抢课合并进课程页，老配置指向抢课时落到课程
-            StartupPage.Grab -> Courses
             StartupPage.Friends -> Friends
             StartupPage.Grades -> Grades
-            StartupPage.Homework -> Grades
             StartupPage.Settings -> Settings
         }
     }
@@ -573,14 +569,7 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
                               if (navItem != null) {
                                   savedPages.SaveableStateProvider(navItem.route) {
                                       when (navItem.page) {
-                                          StartupPage.Courses -> com.buct.course.ui.route.DashboardRoute(
-                                              onSwitchPage = { target ->
-                                                  val targetIndex = items.indexOfFirst { it.page == target }
-                                                  if (targetIndex >= 0) selectedTab = targetIndex
-                                              }
-                                          )
-                                          StartupPage.Homework -> com.buct.course.ui.route.CourseSectionRoute()
-                                          StartupPage.Grab -> com.buct.course.ui.route.CourseSectionRoute()
+                                          StartupPage.Toolbox -> com.buct.course.ui.route.ToolboxRoute()
                                           StartupPage.Friends -> com.buct.course.ui.route.FriendsRoute()
                                           StartupPage.Schedule -> com.buct.course.ui.route.ScheduleRoute()
                                           StartupPage.Grades -> com.buct.course.ui.route.GradesRoute()
@@ -622,7 +611,7 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
             GlassToastHost(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = navBarContentInset + if (items.getOrNull(safeSelectedTab)?.page == StartupPage.Courses)
+                    .padding(bottom = navBarContentInset + if (items.getOrNull(safeSelectedTab)?.page == StartupPage.Toolbox)
                         com.buct.course.ui.system.TaskControlsReservedHeight + 12.dp else 12.dp)
             )
 

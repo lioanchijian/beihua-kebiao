@@ -20,19 +20,26 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -41,19 +48,24 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.buct.course.ui.system.GlassSegmentedBar
+import com.buct.course.ui.system.GlassTextField
 import com.buct.course.ui.system.PagePadding
 import com.buct.course.ui.system.SystemCard
 import com.buct.course.ui.system.SystemEmptyState
@@ -62,6 +74,7 @@ import com.buct.course.ui.system.SystemSectionHeader
 import com.buct.course.ui.system.SystemStatStrip
 import com.buct.course.ui.system.SystemStatusBadge
 import com.buct.course.ui.system.SystemTone
+import com.buct.course.model.CustomExam
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -90,6 +103,7 @@ import com.buct.course.ui.theme.SemanticDanger
 import com.buct.course.ui.theme.SemanticInfo
 import com.buct.course.ui.theme.SemanticSuccess
 import com.buct.course.ui.theme.SemanticWarning
+import kotlinx.coroutines.launch
 
 data class GradeItemUi(
     val courseName: String,
@@ -116,11 +130,20 @@ data class ExamItemUi(
     val teacher: String,
     /** 自建考试才有 id；教务同步来的为空。 */
     val id: String = "",
-    /** true = 用户自己添加的考试。 */
+    /** true = 用户自己添加的考试，或教务考试的本地覆盖。 */
     val isCustom: Boolean = false,
     /** 自建考试的开始时间戳，用于排序与「已结束」判断。 */
-    val startAt: Long = 0L
+    val startAt: Long = 0L,
+    /**
+     * 教务考试的稳定匹配键；非空且 isCustom=false 表示原样来自教务，
+     * 非空且 isCustom=true 表示这是用户对本机教务考试的覆盖。
+     */
+    val remoteKey: String = ""
 )
+
+/** 教务考试的稳定匹配键：课程 + 考试类型；类型为空时退回考试时间。 */
+fun remoteExamKey(courseName: String, examName: String, examTime: String): String =
+    courseName.trim() + "|" + examName.trim().ifBlank { examTime.trim() }
 
 /** 是否已经考完：考试当天仍显示，第二天起算结束。 */
 private fun ExamItemUi.isPastExam(): Boolean {
@@ -165,26 +188,43 @@ fun mergeExamsWithLocal(
     context: android.content.Context,
     remote: List<ExamItemUi>
 ): List<ExamItemUi> {
-    val custom = com.buct.course.manager.CustomExamStore.list(context).filterNot { it.hidden }
-    if (custom.isEmpty()) return remote
+    val allLocal = com.buct.course.manager.CustomExamStore.list(context).filterNot { it.hidden }
+    // remoteKey 非空的是“教务考试本地覆盖”，不直接追加，而是替换对应的教务条目。
+    val overrides = allLocal.filter { it.remoteKey.isNotBlank() }.associateBy { it.remoteKey }
+    val custom = allLocal.filter { it.remoteKey.isBlank() }
     val startFormat = java.text.SimpleDateFormat("yyyy-MM-dd(HH:mm", java.util.Locale.CHINA)
     val endFormat = java.text.SimpleDateFormat("HH:mm)", java.util.Locale.CHINA)
-    val mapped = custom.map { exam ->
-        val examTime = startFormat.format(java.util.Date(exam.startAt)) + "-" +
-            endFormat.format(java.util.Date(if (exam.endAt > exam.startAt) exam.endAt else exam.startAt + 2 * 60 * 60 * 1000L))
-        ExamItemUi(
-            courseName = exam.course.ifBlank { exam.title },
-            examTime = examTime,
-            location = exam.location,
-            seatNumber = exam.seat,
-            examName = exam.title,
-            teacher = "",
-            id = exam.id,
+
+    fun CustomExam.toUi(remoteKey: String, teacher: String = ""): ExamItemUi {
+        val end = if (endAt > startAt) endAt else startAt + 2 * 60 * 60 * 1000L
+        return ExamItemUi(
+            courseName = course.ifBlank { title },
+            examTime = startFormat.format(java.util.Date(startAt)) + "-" + endFormat.format(java.util.Date(end)),
+            location = location,
+            seatNumber = seat,
+            examName = title,
+            teacher = teacher,
+            id = id,
             isCustom = true,
-            startAt = exam.startAt
+            startAt = startAt,
+            remoteKey = remoteKey
         )
     }
-    return (remote + mapped).sortedBy { item ->
+
+    val mergedRemote = remote.map { item ->
+        val key = item.remoteKey.ifBlank {
+            remoteExamKey(item.courseName, item.examName, item.examTime)
+        }
+        val override = overrides[key]
+        if (override != null) {
+            // 保留教务返回的教师信息；其余字段用本地覆盖。
+            override.toUi(remoteKey = key, teacher = item.teacher)
+        } else {
+            item.copy(remoteKey = key)
+        }
+    }
+    val mappedCustom = custom.map { it.toUi(remoteKey = "") }
+    return (mergedRemote + mappedCustom).sortedBy { item ->
         com.buct.course.schedule.ScheduleDates.parseDateMillis(item.examTime) ?: Long.MAX_VALUE
     }
 }
@@ -209,20 +249,79 @@ internal fun isGpaExcludedGrade(grade: GradeItemUi): Boolean {
     if (grade.courseCode.startsWith("PHE", ignoreCase = true)) return true
     if (grade.courseName.contains("体育")) return true
     // 3. 两级制计分课程（成绩只记 合格/不合格/P/U/Pass，无绩点）
-    val g = grade.grade.trim()
-    if (g == "合格" || g == "不合格" ||
+    return isTwoLevelGrade(grade.grade)
+}
+
+/** 两级制成绩：只记合格/不合格，取得学分但不计入 GPA。 */
+internal fun isTwoLevelGrade(raw: String): Boolean {
+    val g = raw.trim()
+    return g == "合格" || g == "不合格" ||
         g.equals("P", ignoreCase = true) || g.equals("U", ignoreCase = true) ||
         g.equals("Pass", ignoreCase = true) || g.equals("Unpass", ignoreCase = true) ||
-        g.equals("通过", ignoreCase = true) || g.equals("不通过", ignoreCase = true)
-    ) return true
-    return false
+        g.equals("通过", ignoreCase = true) || g.equals("不通过", ignoreCase = true) ||
+        g.equals("未通过", ignoreCase = true)
+}
+
+/**
+ * 北化官方 4.33 制课程绩点换算。
+ * 百分制、字母制都计入 GPA；F/不及格按 0.00 计入；两级制返回 null（不计入）。
+ * 学校接口通常会直接给 gradePoint，这里作为缺失/异常时的兜底。
+ */
+internal fun gradePointFor(raw: String): Double? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    if (isTwoLevelGrade(text)) return null
+    val upper = text.uppercase()
+    when (upper) {
+        "A+" -> return 4.33
+        "A" -> return 4.00
+        "A-" -> return 3.67
+        "B+" -> return 3.33
+        "B" -> return 3.00
+        "B-" -> return 2.67
+        "C+" -> return 2.33
+        "C" -> return 2.00
+        "C-" -> return 1.67
+        "D+" -> return 1.33
+        "D" -> return 1.00
+        "F" -> return 0.0
+    }
+    when (text) {
+        "优秀", "优" -> return 4.33
+        "良好", "良" -> return 3.33
+        "中等", "中" -> return 2.33
+        "及格" -> return 1.33
+        "不及格" -> return 0.0
+    }
+    val score = text.toDoubleOrNull() ?: return null
+    if (score < 0.0 || score > 100.0) return null
+    return when {
+        score >= 95 -> 4.33
+        score >= 90 -> 4.00
+        score >= 85 -> 3.67
+        score >= 82 -> 3.33
+        score >= 78 -> 3.00
+        score >= 75 -> 2.67
+        score >= 72 -> 2.33
+        score >= 68 -> 2.00
+        score >= 64 -> 1.67
+        score >= 61 -> 1.33
+        score >= 60 -> 1.00
+        else -> 0.0
+    }
+}
+
+/** 优先使用学校返回的绩点；缺失或超出 4.33 制范围时按成绩换算。 */
+internal fun effectiveGradePoint(grade: GradeItemUi): Double? {
+    val fromApi = grade.gpa.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..4.33 }
+    return fromApi ?: gradePointFor(grade.grade)
 }
 
 internal fun semesterAverageGpa(grades: List<GradeItemUi>): String {
     // 按北化官方规则：素质教育课程、两级制计分课程、体育课程不参与 GPA
     val graded = grades.filterNot { isGpaExcludedGrade(it) }.mapNotNull { grade ->
         val credit = grade.credits.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return@mapNotNull null
-        val point = grade.gpa.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 } ?: return@mapNotNull null
+        val point = effectiveGradePoint(grade) ?: return@mapNotNull null
         credit to point
     }
     val credits = graded.sumOf { it.first }
@@ -486,7 +585,7 @@ private fun OverallGradesContent(
 
         else -> {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().imePadding(),
                 state = listState,
                 contentPadding = PaddingValues(
                     start = PagePadding,
@@ -507,11 +606,19 @@ private fun OverallGradesContent(
                             )
                         )
                         GradeDistributionCard(stats = stats)
-                        SystemSectionHeader(
-                            title = "课程明细",
-                            subtitle = "共 ${grades.size} 门课程"
-                        )
                     }
+                }
+
+                // 单独成 item：键盘弹出时 BringIntoView 才能把整张测算卡滚到输入法上方
+                item {
+                    GpaGoalEstimatorCard(stats = stats)
+                }
+
+                item {
+                    SystemSectionHeader(
+                        title = "课程明细",
+                        subtitle = "共 ${grades.size} 门课程"
+                    )
                 }
 
                 items(grades.size, key = { rowKeys[it] }, contentType = { "grade" }) { index ->
@@ -667,6 +774,200 @@ private fun GradeDistributionCard(
             DistributionItem("中", stats.medium, SystemTone.Warning, Modifier.weight(1f))
             DistributionItem("及", stats.pass, SystemTone.Danger, Modifier.weight(1f))
             if (stats.notGraded > 0) DistributionItem("未出分", stats.notGraded, SystemTone.Neutral, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun GpaGoalEstimatorCard(
+    stats: OverallStatsUi
+) {
+    var remainingCreditsText by rememberSaveable { mutableStateOf("") }
+    var targetGpaText by rememberSaveable { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val cardRequester = remember { BringIntoViewRequester() }
+    var editorFocused by remember { mutableStateOf(false) }
+    // 输入法弹出后再请求一次，避免 focus 时键盘还没完成展开，卡片仍被压在键盘下
+    val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    LaunchedEffect(editorFocused, imeBottom) {
+        if (editorFocused && imeBottom > 0.dp) {
+            cardRequester.bringIntoView()
+        }
+    }
+    val currentGpa = stats.gpa.toDoubleOrNull()
+    val currentCredits = stats.credits.toDoubleOrNull()
+    val remainingCredits = remainingCreditsText.toDoubleOrNull()
+    val targetGpa = targetGpaText.toDoubleOrNull()
+    val maxGpa = 4.33
+    val ready = currentGpa != null && currentCredits != null && currentCredits > 0 &&
+        remainingCredits != null && remainingCredits > 0 && targetGpa != null && targetGpa > 0
+    val needed = if (ready) {
+        (targetGpa!! * (currentCredits!! + remainingCredits!!) - currentGpa!! * currentCredits) / remainingCredits
+    } else null
+    val maxTarget = if (currentGpa != null && currentCredits != null && currentCredits > 0 &&
+        remainingCredits != null && remainingCredits > 0
+    ) {
+        (currentGpa * currentCredits + maxGpa * remainingCredits) / (currentCredits + remainingCredits)
+    } else null
+    val need = needed
+    val resultMode = when {
+        need == null -> 0
+        need > maxGpa -> 1
+        need <= 0.0 -> 2
+        else -> 3
+    }
+    // 结果行出现/切换分支会改变卡片高度，再滚一次保证结果不被键盘挡住
+    LaunchedEffect(resultMode, editorFocused, imeBottom) {
+        if (editorFocused && imeBottom > 0.dp && resultMode != 0) {
+            cardRequester.bringIntoView()
+        }
+    }
+
+    SystemCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(cardRequester),
+        backgroundColor = MaterialTheme.colorScheme.surface,
+        borderColor = MaterialTheme.colorScheme.outlineVariant
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "目标绩点测算",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "按剩余学分估算还需要多高的平均绩点",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                SystemStatusBadge(text = "4.33 制", tone = SystemTone.Info)
+            }
+
+            Text(
+                text = "当前累计 ${stats.gpa.ifBlank { "--" }}，已修 ${stats.credits.ifBlank { "--" }} 学分（仅统计参与 GPA 的课程）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "北化 4.33 制：百分制、字母制计入 GPA；素质教育、体育、两级制（合格/不合格）不计入。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "剩余学分",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    GlassTextField(
+                        value = remainingCreditsText,
+                        onValueChange = { remainingCreditsText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(6) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { state ->
+                                editorFocused = state.isFocused
+                                if (state.isFocused) scope.launch { cardRequester.bringIntoView() }
+                            },
+                        placeholder = "如 60",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        minHeight = 48.dp
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "目标累计绩点",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    GlassTextField(
+                        value = targetGpaText,
+                        onValueChange = { targetGpaText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(4) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { state ->
+                                editorFocused = state.isFocused
+                                if (state.isFocused) scope.launch { cardRequester.bringIntoView() }
+                            },
+                        placeholder = "如 3.2",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        minHeight = 48.dp
+                    )
+                }
+            }
+
+            when {
+                need == null -> Text(
+                    text = "填入剩余学分和目标绩点后自动计算",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                need > maxGpa -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "按 4.33 制无法达到",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = "剩余 $remainingCredits 学分全部满绩，累计最高约 ${String.format(java.util.Locale.ROOT, "%.2f", maxTarget ?: maxGpa)}；可降低目标或增加剩余学分。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                need <= 0.0 -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "当前累计已高于目标",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = SemanticSuccess
+                    )
+                    Text(
+                        text = "剩余课程即使绩点很低，累计也不容易被拉到目标以下；保持及格即可。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                else -> Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Text(
+                        text = String.format(java.util.Locale.ROOT, "%.2f", need),
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "剩余课程平均绩点需达到",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "目标 ${String.format(java.util.Locale.ROOT, "%.2f", targetGpa ?: 0.0)} · 剩余 ${String.format(java.util.Locale.ROOT, "%.1f", remainingCredits ?: 0.0)} 学分",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1114,17 +1415,18 @@ private fun ExamScheduleContent(
                 }
 
                 items(visibleExams) { exam ->
+                    val editable = onEditExam != null && (exam.isCustom || exam.remoteKey.isNotBlank())
                     Box(
                         Modifier
                             .moduleEntrance(2)
                             .then(
-                                if (exam.isCustom && onEditExam != null) {
-                                    Modifier.clickable { onEditExam.invoke(exam) }
+                                if (editable) {
+                                    Modifier.clickable { onEditExam?.invoke(exam) }
                                 } else {
                                     Modifier
                                 }
                             )
-                    ) { ExamItemRow(exam = exam) }
+                    ) { ExamItemRow(exam = exam, editable = editable) }
                 }
             }
         }
@@ -1133,7 +1435,8 @@ private fun ExamScheduleContent(
 
 @Composable
 private fun ExamItemRow(
-    exam: ExamItemUi
+    exam: ExamItemUi,
+    editable: Boolean = false
 ) {
     val semesterStart = com.buct.course.manager.ScheduleSettingsManager.getInstance().semesterStartDate
     val examWeek = com.buct.course.schedule.ScheduleDates.examWeek(exam.examTime, semesterStart)
@@ -1155,7 +1458,20 @@ private fun ExamItemRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                SystemStatusBadge(text = badgeText, tone = examTone)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SystemStatusBadge(text = badgeText, tone = examTone)
+                    if (editable) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "编辑考试",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         } else {
             Row(
@@ -1173,7 +1489,20 @@ private fun ExamItemRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.width(12.dp))
-                SystemStatusBadge(text = badgeText, tone = examTone)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SystemStatusBadge(text = badgeText, tone = examTone)
+                    if (editable) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "编辑考试",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         }
 

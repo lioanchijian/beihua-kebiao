@@ -44,15 +44,12 @@ import androidx.fragment.app.FragmentActivity
 import com.buct.course.demo.DemoData
 import com.buct.course.academic.AcademicGatewayFactory
 import com.buct.course.academic.AcademicStudyBridge
-import com.buct.course.academic.AcademicStudyParser
-import com.buct.course.academic.AcademicTerm
 import com.buct.course.manager.ScheduleSettingsManager
 import com.buct.course.manager.UserManager
 import com.buct.course.network.CourseApiClient
 import com.buct.course.ui.screen.PeriodTimeUi
 import com.buct.course.ui.screen.ScheduleCourseUi
 import com.buct.course.ui.screen.ScheduleScreen
-import com.buct.course.ui.screen.ScheduleYearOptionUi
 import com.buct.course.ui.screen.EmptyClassroomDialog
 import com.buct.course.ui.screen.ScheduleSettingsScreen
 import com.buct.course.ui.system.DisablePlatformDialogDim
@@ -76,34 +73,6 @@ import com.buct.course.utils.ICalExporter
 
 private const val ScheduleRouteSnapshotMaxAgeMs = 5 * 60 * 1000L
 
-/** 进入课表页时，缓存超过这个时长就先静默同步一次，避免学生看到的永远是几天前的课表。 */
-private const val ScheduleAutoSyncMaxAgeMs = 6 * 60 * 60 * 1000L
-
-/**
- * 历史学期没有本地时间基准时，按学期起始规律推一个周一。
- * 只用于日期行的近似展示，用户在「设置 → 该学期第一周日期」里改过就以本地值为准。
- */
-private fun historicalFirstWeekMillis(termId: String): Long? {
-    val term = AcademicStudyParser.term(termId) ?: return null
-    val calendar = java.util.Calendar.getInstance()
-    calendar.clear()
-    when (term.semester) {
-        1 -> calendar.set(term.year, java.util.Calendar.SEPTEMBER, 1)
-        2 -> calendar.set(term.year + 1, java.util.Calendar.FEBRUARY, 20)
-        else -> calendar.set(term.year + 1, java.util.Calendar.JULY, 1)
-    }
-    // 取该日期所在周的周一（可能落在上个月末，例如 9/1 是周二时取 8/31）。
-    while (calendar.get(java.util.Calendar.DAY_OF_WEEK) != java.util.Calendar.MONDAY) {
-        calendar.add(java.util.Calendar.DAY_OF_MONTH, -1)
-    }
-    return calendar.timeInMillis
-}
-
-private fun historicalFirstWeekDate(termId: String): String? =
-    historicalFirstWeekMillis(termId)?.let {
-        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date(it))
-    }
-
 /** 保留课表数据状态，但页面 Composition 与玻璃图层仍在切走时立即释放。 */
 private data class EmptyClassroomRequest(val week: Int, val day: Int, val period: Int)
 
@@ -113,7 +82,10 @@ private data class ScheduleRouteSnapshot(
     val courses: List<ScheduleCourseUi>,
     val periodTimes: List<PeriodTimeUi>,
     val periodCount: Int,
+    val semesterIndex: Int,
     val termId: String = "",
+    /** 当前浏览的学年/学期 id（不只是已加载成功的那一个）。 */
+    val selectedTermId: String = "",
     val appliedCalendar: String? = null
 )
 
@@ -162,8 +134,7 @@ fun ScheduleRoute() {
     }
     DisposableEffect(requests) { onDispose { requests.cancelAll() } }
     val restoredSnapshot = remember(routeAccountKey) {
-        // 空课表不能当作可恢复快照：它会让页面跳过缓存/网络加载，表现为“课表一直是空的”。
-        ScheduleRouteMemoryCache.get(routeAccountKey)?.takeIf { it.courses.isNotEmpty() }
+        ScheduleRouteMemoryCache.get(routeAccountKey)
     }
     var hasInitializedRoute by remember(routeAccountKey) {
         mutableStateOf(restoredSnapshot != null)
@@ -190,14 +161,9 @@ fun ScheduleRoute() {
     var periodCount by remember(routeAccountKey) {
         mutableIntStateOf(restoredSnapshot?.periodCount ?: 12)
     }
-    // 当前查看的学期（教务 termId，如 2026-2027-1）。历史学期与当前学期走同一套读写路径。
     var selectedTermId by rememberSaveable(routeAccountKey) {
-        mutableStateOf(restoredSnapshot?.termId.orEmpty())
+        mutableStateOf(restoredSnapshot?.selectedTermId ?: restoredSnapshot?.termId.orEmpty())
     }
-    // 教务认定为「当前学期」的 termId，用于当前学期标记与默认日期/节次。
-    var currentTermId by rememberSaveable(routeAccountKey) { mutableStateOf("") }
-    // 教务开放的学期目录（倒序），选择器直接展示这份列表。
-    var availableTerms by remember(routeAccountKey) { mutableStateOf<List<AcademicTerm>>(emptyList()) }
     // 课表视图：日视图（只看当天）/ 周视图（整周）
     var dayView by rememberSaveable(routeAccountKey) { mutableStateOf(false) }
     var selectedDay by rememberSaveable(routeAccountKey) { mutableIntStateOf(0) }
@@ -208,6 +174,7 @@ fun ScheduleRoute() {
     var detailSourceBounds by remember(routeAccountKey) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var emptyClassroomRequest by remember { mutableStateOf<EmptyClassroomRequest?>(null) }
     var editingId by rememberSaveable(routeAccountKey) { mutableStateOf<String?>(null) }
+    var editingOverrideId by rememberSaveable(routeAccountKey) { mutableStateOf<String?>(null) }
     var resolvedTermId by rememberSaveable(routeAccountKey) { mutableStateOf(restoredSnapshot?.termId.orEmpty()) }
     // 「发送课表」要带学期号：学期变化时同步进共享缓存（parseSchedule 里那份可能早于赋值执行）
     androidx.compose.runtime.LaunchedEffect(resolvedTermId) {
@@ -224,6 +191,21 @@ fun ScheduleRoute() {
     val settingsManager = remember { ScheduleSettingsManager.getInstance().apply { init(context) } }
     val scheduleCache = remember(context) {
         ScheduleCacheStore(context, context.getSharedPreferences("schedule_cache", android.content.Context.MODE_PRIVATE))
+    }
+    val currentTerm = remember(routeAccountKey, session.token) {
+        val school = UserManager.getInstance().currentSchool
+        if (school != null) scheduleCache.currentTerm(routeAccountKey, school.id)
+        else com.buct.course.academic.AcademicStudyReader.calendarTerm()
+    }
+    val selectedTerm = remember(selectedTermId, currentTerm) {
+        val valid = Regex("""\d{4}-\d{4}-[1-3]""")
+        if (selectedTermId.matches(valid)) com.buct.course.academic.AcademicTerm(selectedTermId) else currentTerm
+    }
+    val semesterIndex = (selectedTerm.semester - 1).coerceIn(0, 2)
+    val academicYears = remember(currentTerm, selectedTerm.year) {
+        ((currentTerm.year downTo currentTerm.year - 4) + selectedTerm.year)
+            .distinct()
+            .sortedDescending()
     }
     val reminderScheduler = remember(context) { ScheduleReminderScheduler.get(context) }
     val customRevision = settingsManager.revision
@@ -254,13 +236,13 @@ fun ScheduleRoute() {
         courses = courses,
         periodTimes = periodTimes,
         periodCount = periodCount,
+        semesterIndex = semesterIndex,
         termId = resolvedTermId,
+        selectedTermId = selectedTerm.id,
         appliedCalendar = appliedCalendar
     )
     val latestSnapshotForCache by rememberUpdatedState(snapshotForCache)
-    val canCacheSnapshot by rememberUpdatedState(
-        hasInitializedRoute && !isLoading && loadError.isBlank() && courses.isNotEmpty()
-    )
+    val canCacheSnapshot by rememberUpdatedState(hasInitializedRoute && !isLoading && loadError.isBlank())
     DisposableEffect(routeAccountKey) {
         onDispose {
             if (canCacheSnapshot) {
@@ -298,7 +280,20 @@ fun ScheduleRoute() {
                 color = courseColors[ScheduleIdentity.colorIndex("custom:${cc.id}", courseColors.size)], isCustom = true, customId = cc.id
             )
         }
-        val nonCustom = currentList.filter { !it.isCustom }
+        val overrides = settingsManager.getCourseOverrides(routeAccountKey)
+        val nonCustom = currentList.filter { !it.isCustom }.map { course ->
+            overrides[course.id]?.let { override ->
+                course.copy(
+                    name = override.name,
+                    teacher = override.teacher,
+                    location = override.location,
+                    day = override.day,
+                    startPeriod = override.startPeriod,
+                    endPeriod = override.endPeriod,
+                    weeks = override.weeks
+                )
+            } ?: course
+        }
         return nonCustom + customUi
     }
 
@@ -318,11 +313,10 @@ fun ScheduleRoute() {
     val effectiveAccountLabel = viewingFriendEntry?.let { "${it.label}的课表" } ?: accountLabel
 
     // Load Schedule Function
-    val loadSchedule = remember(selectedTermId, session.token) {
-        fun(forceRefresh: Boolean, silent: Boolean) {
-            val selectedTerm = AcademicStudyParser.term(selectedTermId)
+    val loadSchedule = remember(selectedTerm.id, session.token) {
+        fun(forceRefresh: Boolean) {
             if (isDemoMode) {
-                resolvedTermId = selectedTerm?.id ?: DemoData.currentTerm.id
+                resolvedTermId = selectedTerm.id
                 courses = reloadCustomCourses(DemoData.scheduleCourses())
                 isLoading = false
                 return
@@ -333,8 +327,8 @@ fun ScheduleRoute() {
             studyLoadJob?.cancel()
             val generation = ++studyGeneration
             val account = UserManager.getInstance().currentAccountStorageKey
-            val requestedTerm = selectedTerm ?: scheduleCache.currentTerm(account, school.id)
-            val cached = scheduleCache.selected(account, school.id, requestedTerm)
+            val requestedTerm = selectedTerm
+            val cached = scheduleCache.selectedTerm(account, school.id, requestedTerm)
             loadError = ""
             val onlineSync = com.buct.course.manager.SyncSettings.enabled(context)
             // 在线同步关闭：手动刷新 → 提示并仅展示本地数据，不联网
@@ -371,7 +365,7 @@ fun ScheduleRoute() {
                 studyLoadJob = scope.launch {
                     try {
                         val loaded = withContext(Dispatchers.IO) {
-                            scheduleCache.load(account, school.id, requestedTerm, forceRefresh) {
+                            scheduleCache.loadTerm(account, school.id, requestedTerm, forceRefresh) {
                                 AcademicStudyBridge.reader(school, account, ticket.session)
                             }
                         }
@@ -379,14 +373,8 @@ fun ScheduleRoute() {
                         scheduleCache.save(account, school.id, loaded)
                         courses = reloadCustomCourses(requireNotNull(parseSchedule(loaded.json)))
                         resolvedTermId = loaded.term.id
-                        if (loaded.terms.isNotEmpty()) availableTerms = loaded.terms
-                        currentTermId = loaded.currentTerm.id
                         reminderScheduler.updateSnapshot(routeAccountKey, loaded.term.id, courses.map { it.record() })
-                        if (forceRefresh && !silent) {
-                            GlassToaster.show(
-                                if (loaded.remoteChanged) "课表已更新" else "课表已是最新，本地已更新"
-                            )
-                        }
+                        if (forceRefresh) GlassToaster.show("已同步课表")
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) {
                         if (requests.isCurrent(ticket) && studyGeneration == generation) {
@@ -404,17 +392,15 @@ fun ScheduleRoute() {
                                             } else {
                                                 "登录状态恢复失败，请重试"
                                             }
-                                            if (hasRetainedSchedule) {
-                                                if (!silent) GlassToaster.show("同步失败，已保留本地课表：$message")
-                                            } else loadError = message
+                                            if (hasRetainedSchedule) GlassToaster.show("同步失败，已保留本地课表：$message")
+                                            else loadError = message
                                         }
                                     }
                                 }
                             } else {
                                 val message = e.message ?: "课表同步失败，请重试"
-                                if (hasRetainedSchedule) {
-                                    if (!silent) GlassToaster.show("同步失败，已保留本地课表：$message")
-                                } else loadError = message
+                                if (hasRetainedSchedule) GlassToaster.show("同步失败，已保留本地课表：$message")
+                                else loadError = message
                             }
                         }
                     } finally {
@@ -472,15 +458,14 @@ fun ScheduleRoute() {
                         if (!isRequestAccountActive()) return@launch
                         isLoading = false
                         if (parsed != null) {
-                            scheduleCache.save(account, school.id,
-                                CachedSchedule(scheduleCache.currentTerm(account, school.id), requestedTerm, json, false))
+                            scheduleCache.save(account, school.id, CachedSchedule(currentTerm, requestedTerm, json, false))
                             courses = reloadCustomCourses(parsed)
                             reminderScheduler.updateSnapshot(routeAccountKey, requestTermId, courses.map { it.record() })
-                            if (forceRefresh && !silent) GlassToaster.show("已刷新")
+                            if (forceRefresh) GlassToaster.show("已刷新")
                         } else {
                             val message = "课表响应无效，请重试"
                             if (!hasRetainedSchedule) loadError = message
-                            if (!silent) GlassToaster.show(message)
+                            GlassToaster.show(message)
                         }
                     }
                 }
@@ -496,18 +481,10 @@ fun ScheduleRoute() {
                 PeriodTimeUi(it.period, it.startTime, it.endTime)
             }
         }
-        val school = UserManager.getInstance().currentSchool ?: return@LaunchedEffect
-        val account = UserManager.getInstance().currentAccountStorageKey
-        val current = scheduleCache.currentTerm(account, school.id)
-        currentTermId = current.id
-        availableTerms = scheduleCache.terms(account, school.id)
-        // 冷启动没有恢复快照时，默认落在教务当前学期。
-        if (selectedTermId.isBlank()) selectedTermId = current.id
     }
     
-    // 监听学期切换并重新加载：缓存超过 6 小时就先静默同步一次
-    LaunchedEffect(selectedTermId, session.token) {
-        if (selectedTermId.isBlank()) return@LaunchedEffect
+    // 监听学期切换并重新加载
+    LaunchedEffect(selectedTerm.id, session.token) {
         if (skipFirstSemesterLoad) {
             skipFirstSemesterLoad = false
             return@LaunchedEffect
@@ -515,12 +492,7 @@ fun ScheduleRoute() {
         hasInitializedRoute = true
         val force = pendingForceRefreshAfterRenew
         pendingForceRefreshAfterRenew = false
-        val school = UserManager.getInstance().currentSchool
-        val account = UserManager.getInstance().currentAccountStorageKey
-        val autoStale = !force && school != null &&
-            com.buct.course.manager.SyncSettings.enabled(context) &&
-            scheduleCache.isStale(account, school.id, selectedTermId, ScheduleAutoSyncMaxAgeMs)
-        loadSchedule(force || autoStale, autoStale && !force)
+        loadSchedule(force)
     }
 
     // Refresh custom courses when dialogs close
@@ -528,8 +500,8 @@ fun ScheduleRoute() {
         courses = reloadCustomCourses(courses)
         periodCount = settingsManager.periodCount
     }
-    LaunchedEffect(resolvedTermId, currentTermId) {
-        if (resolvedTermId.isNotBlank() && currentTermId.isNotBlank() && resolvedTermId == currentTermId) {
+    LaunchedEffect(resolvedTermId) {
+        if (resolvedTermId.isNotBlank() && selectedTerm == currentTerm) {
             reminderScheduler.migrateLegacyTimeBase(routeAccountKey, resolvedTermId, ScheduleTimeBase(
                 ScheduleTimeBase.dateFromMillis(settingsManager.semesterStartDate), periodTimes.associate { it.period to it.startTime },
                 periodTimes.associate { it.period to it.endTime }))
@@ -562,18 +534,6 @@ fun ScheduleRoute() {
     val todayWeekNumber = displayedTimeBase?.firstWeekDate?.let {
         com.buct.course.schedule.ScheduleDates.weekAt(it, System.currentTimeMillis())
     } ?: 1
-    val selectedTerm = remember(selectedTermId) { AcademicStudyParser.term(selectedTermId) }
-    val currentYear = remember(currentTermId) { AcademicStudyParser.term(currentTermId)?.year ?: 0 }
-    val yearOptions = remember(availableTerms, currentYear) {
-        availableTerms.map { it.year }.distinct().sortedDescending().map { year ->
-            ScheduleYearOptionUi(
-                year = year,
-                label = "$year-${year + 1}",
-                shortLabel = "$year-${year + 1}",
-                isCurrent = year == currentYear
-            )
-        }
-    }
     Box(Modifier.fillMaxSize()) {
     CompositionLocalProvider(com.buct.course.ui.screen.LocalScheduleFocus provides focusRegistry) {
     ScheduleScreen(
@@ -581,11 +541,10 @@ fun ScheduleRoute() {
         courses = displayCourses,
         isLoading = if (viewingFriendEntry != null) false else isLoading,
         errorMessage = if (viewingFriendEntry != null) "" else loadError,
-        onRetry = { loadSchedule(true, false) },
+        onRetry = { loadSchedule(true) },
         periodTimes = periodTimes,
         periodCount = periodCount,
-        firstWeekDate = displayedTimeBase?.firstWeekDate ?: if (currentTermId.isNotBlank() &&
-            resolvedTermId != currentTermId) historicalFirstWeekDate(resolvedTermId) else null,
+        firstWeekDate = displayedTimeBase?.firstWeekDate,
         weekRequestKey = appliedCalendar.orEmpty(),
         onWeekChange = { currentWeek = it },
         onCourseClick = {
@@ -621,21 +580,14 @@ fun ScheduleRoute() {
                 }
             }
         },
-        semesterIndex = selectedTerm?.semester?.minus(1)?.coerceIn(0, 2) ?: 0,
+        semesterIndex = semesterIndex,
         onSelectSemester = { index ->
-            val year = (selectedTerm ?: AcademicStudyParser.term(currentTermId))?.year
-            if (year != null) {
-                val termId = "$year-${year + 1}-${index + 1}"
-                if (termId != selectedTermId) selectedTermId = termId
-            }
+            selectedTermId = "${selectedTerm.year}-${selectedTerm.year + 1}-${index + 1}"
         },
-        yearOptions = yearOptions,
-        selectedTermId = selectedTermId,
-        currentTermId = currentTermId,
-        onSelectYear = { year ->
-            val semester = selectedTerm?.semester ?: 1
-            val termId = "$year-${year + 1}-$semester"
-            if (termId != selectedTermId) selectedTermId = termId
+        academicYear = selectedTerm.year,
+        academicYears = academicYears,
+        onSelectAcademicYear = { year ->
+            selectedTermId = "${year}-${year + 1}-${selectedTerm.semester}"
         },
         dayView = dayView,
         onDayViewChange = { value ->
@@ -669,10 +621,7 @@ fun ScheduleRoute() {
             }
         },
         accountLabel = effectiveAccountLabel,
-        onAccountClick = { showAccountSwitcher = true },
-        semesterStartMillisOverride = if (currentTermId.isNotBlank() && resolvedTermId != currentTermId) {
-            historicalFirstWeekMillis(resolvedTermId)
-        } else null
+        onAccountClick = { showAccountSwitcher = true }
     )
     }
     if (showAccountSwitcher) {
@@ -726,21 +675,6 @@ fun ScheduleRoute() {
     }
     
     if (showSettingsDialog) {
-        val school = UserManager.getInstance().currentSchool
-        val account = UserManager.getInstance().currentAccountStorageKey
-        val lastSyncAt = remember(resolvedTermId, school?.id, account) {
-            school?.let { scheduleCache.lastSync(account, it.id, resolvedTermId) }
-        }
-        val syncSubtitle = remember(lastSyncAt, resolvedTermId, courses.size) {
-            val timeText = lastSyncAt?.let {
-                java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.ROOT).format(java.util.Date(it))
-            } ?: "尚未联网同步"
-            val termText = AcademicStudyParser.term(resolvedTermId)?.let {
-                val label = when (it.semester) { 1 -> "第一学期"; 2 -> "第二学期"; else -> "小学期" }
-                "${it.year}-${it.year + 1} $label"
-            } ?: "当前学期"
-            "$termText · $timeText · ${courses.count { course -> !course.isCustom }} 门"
-        }
         com.buct.course.ui.system.GlassSubpage(onDismiss = { showSettingsDialog = false; settingsTermOverride = null }) { close ->
             ScheduleSettingsScreen(
                 manager = settingsManager,
@@ -749,13 +683,13 @@ fun ScheduleRoute() {
                     runCatching { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).parse(it)?.time }.getOrNull()
                 } ?: 0L,
                 onSemesterStartChange = { millis ->
-                    if (resolvedTermId == currentTermId && settingsTermOverride == null) settingsManager.semesterStartDate = millis
+                    if (selectedTerm == currentTerm && settingsTermOverride == null) settingsManager.semesterStartDate = millis
                     val times = periodTimesFor(termTimeBase)
                     reminderScheduler.updateTimeBase(routeAccountKey, settingsTerm, ScheduleTimeBase(
                         ScheduleTimeBase.dateFromMillis(millis), times.associate { it.period to it.startTime }, times.associate { it.period to it.endTime }))
                 },
                 onPeriodTimesChange = { times ->
-                    if (resolvedTermId == currentTermId && settingsTermOverride == null) settingsManager.savePeriodTimes(times)
+                    if (selectedTerm == currentTerm && settingsTermOverride == null) settingsManager.savePeriodTimes(times)
                     reminderScheduler.updateTimeBase(routeAccountKey, settingsTerm,
                         (reminderScheduler.timeBase(routeAccountKey, settingsTerm) ?: ScheduleTimeBase()).copy(
                             periodStarts = times.associate { it.period to it.startTime }, periodEnds = times.associate { it.period to it.endTime }))
@@ -763,10 +697,9 @@ fun ScheduleRoute() {
                 customCourses = customCourses,
                 onAddCustomCourse = { editingId = java.util.UUID.randomUUID().toString() },
                 onEditCustomCourse = { editingId = it },
-                syncSubtitle = syncSubtitle,
                 onSyncSchedule = {
                     close()
-                    loadSchedule(true, false)
+                    loadSchedule(true)
                 },
                 onClose = {
                     periodCount = settingsManager.periodCount
@@ -792,7 +725,7 @@ fun ScheduleRoute() {
             sourceCenterX = detailSourceBounds?.center?.x,
             sourceBounds = detailSourceBounds,
             onDismiss = { detailId = null; detailSourceBounds = null; notificationCourseJson = null; focusRegistry.restore(course.id) },
-            onEdit = { editingId = course.customId },
+            onEdit = { if (course.isCustom) editingId = course.customId else editingOverrideId = course.id },
             onConfigureTime = { settingsTermOverride = detailTerm; showSettingsDialog = true },
             onDelete = {
                 deletedCourseJson = ReminderJson.course(course.record()).toString()
@@ -819,6 +752,44 @@ fun ScheduleRoute() {
                     }
                     close()
                 })
+        }
+    }
+    editingOverrideId?.let { id ->
+        val base = courses.firstOrNull { it.id == id && !it.isCustom }
+        if (base != null) {
+            val initial = ScheduleSettingsManager.CustomCourse(
+                id = base.id,
+                name = base.name,
+                location = base.location,
+                teacher = base.teacher,
+                day = base.day,
+                startPeriod = base.startPeriod,
+                endPeriod = base.endPeriod,
+                weeks = base.weeks
+            )
+            com.buct.course.ui.system.GlassSubpage(onDismiss = { editingOverrideId = null }) { close ->
+                com.buct.course.ui.screen.ScheduleCourseEditor(initial, courses, periodCount,
+                    isNew = false, onClose = close, onSave = { saved ->
+                        settingsManager.updateCourseOverride(
+                            ScheduleSettingsManager.CourseOverride(
+                                courseId = base.id,
+                                name = saved.name,
+                                location = saved.location,
+                                teacher = saved.teacher,
+                                day = saved.day,
+                                startPeriod = saved.startPeriod,
+                                endPeriod = saved.endPeriod,
+                                weeks = saved.weeks
+                            ),
+                            routeAccountKey
+                        )
+                        reminderScheduler.updateCustomCourse(routeAccountKey, ScheduleCourseRecord(base.id, saved.name,
+                            saved.teacher, saved.location, saved.day, saved.startPeriod, saved.endPeriod, saved.weeks, false))
+                        close()
+                    })
+            }
+        } else {
+            editingOverrideId = null
         }
     }
 }

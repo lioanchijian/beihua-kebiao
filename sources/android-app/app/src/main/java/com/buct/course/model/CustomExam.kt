@@ -27,7 +27,12 @@ data class CustomExam(
     val remindOffsets: List<Int> = DEFAULT_REMIND_OFFSETS,
     /** 已考完可以隐藏，避免列表越来越长。 */
     val hidden: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /**
+     * 非空表示这是一条“教务考试本地覆盖”：
+     * 只改本机展示，不回写教务；删除这条记录即可恢复教务原样。
+     */
+    val remoteKey: String = ""
 ) {
     val isPast: Boolean
         get() = (if (endAt > 0) endAt else startAt) < System.currentTimeMillis()
@@ -45,6 +50,7 @@ data class CustomExam(
         put("remindOffsets", JSONArray(remindOffsets))
         put("hidden", hidden)
         put("createdAt", createdAt)
+        if (remoteKey.isNotBlank()) put("remoteKey", remoteKey)
     }
 
     companion object {
@@ -82,7 +88,8 @@ data class CustomExam(
                 tag = o.optString("tag", "自建").ifBlank { "自建" },
                 remindOffsets = offsets,
                 hidden = o.optBoolean("hidden", false),
-                createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                remoteKey = o.optString("remoteKey")
             )
         }
     }

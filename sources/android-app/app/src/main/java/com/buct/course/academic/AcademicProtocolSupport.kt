@@ -120,8 +120,6 @@ internal abstract class BaseAcademicAdapter(
     private val system: AcademicSystem
 ) : AcademicProtocolAdapter, SessionBackedAdapter {
     override fun cookieHeader(): String = session.cookieHeader()
-
-    override fun sidPortalCookieHeader(): String = session.sidPortalCookieHeader()
     internal suspend fun <T> inSession(block: suspend () -> T): T = serial(block)
     override suspend fun validateSession(): LoginResult = serial {
         val path = when (system) {

@@ -79,12 +79,7 @@ class AcademicPasswordLoginGateway(private val school: SchoolConfig) : PasswordL
         when (result.status) {
             AcademicStatus.SUCCESS -> {
                 studentName = result.studentName; studentId = result.studentId
-                val backed = current as? SessionBackedAdapter
-                callback.onSuccess(backed?.cookieHeader().orEmpty())
-                // 把统一认证会话交给 WebVPN：校外访问校园卡/研究生等校内域名时用它换票
-                backed?.sidPortalCookieHeader()?.takeIf { it.isNotBlank() }?.let {
-                    com.buct.course.login.BuctWebVpn.updateSidCookies(it)
-                }
+                callback.onSuccess((current as? SessionBackedAdapter)?.cookieHeader().orEmpty())
             }
             AcademicStatus.INVALID_CREDENTIALS -> callback.onInvalidCredentials()
             AcademicStatus.CAPTCHA_REQUIRED -> {
@@ -108,7 +103,4 @@ class AcademicPasswordLoginGateway(private val school: SchoolConfig) : PasswordL
 /** Optional capability used by the bridge; adapters keep cookie ownership private. */
 internal interface SessionBackedAdapter {
     fun cookieHeader(): String
-
-    /** sidportal 统一身份认证域的 Cookie，用于 WebVPN 换票；没有则返回空串。 */
-    fun sidPortalCookieHeader(): String = ""
 }

@@ -4,12 +4,15 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     
     <!-- 鍚庡彴鏈嶅姟鏉冮檺 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     
     <!-- 瀹氭椂浠诲姟鏉冮檺 -->
@@ -34,6 +37,10 @@
         android:theme="@style/Theme.CourseSelector"
         tools:targetApi="31">
 
+        <meta-data
+            android:name="com.amap.api.v2.apikey"
+            android:value="7c3698a09db4ef733c659ef0794a1819" />
+
         <provider
             android:name=".manager.AppearanceThemeProvider"
             android:authorities="${applicationId}.appearance"
@@ -44,7 +51,7 @@
         <activity
             android:name=".MainActivity"
             android:theme="@style/Theme.CourseSelector.Starting"
-            android:configChanges="uiMode"
+            android:configChanges="uiMode|keyboard|keyboardHidden"
             android:enableOnBackInvokedCallback="true"
             android:exported="true"
             android:screenOrientation="portrait"
@@ -81,6 +88,12 @@
             android:name=".service.GrabService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 校园跑 GPS 前台服务 -->
+        <service
+            android:name=".service.CampusRunService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
         
         <!-- Scheduled grab alarm receiver -->
         <receiver android:name=".schedule.CourseReminderReceiver" android:exported="false">
@@ -158,25 +171,6 @@
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
         </activity>
-
-        <activity android:name=".EmptyClassroomActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".ScsActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".SjcxActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".TyglActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".MailActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".PortalActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".JwNoticeActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".MeolWebActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".EcardActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".CampusNetActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".FinanceActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".ElectricityActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".TheolCourseActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".HomeworkActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".TaskImportActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".TheolCourseDetailActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".TheolSubmitWebViewActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" android:theme="@style/Theme.CourseSelector" />
-        <activity android:name=".CourseSelectionActivity" android:exported="false" android:configChanges="uiMode" android:theme="@style/Theme.CourseSelector" />
 
         <!-- FileProvider for sharing iCal files -->
         <provider

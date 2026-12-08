@@ -3,10 +3,9 @@ package com.buct.course.ui.system
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.DateRange
-import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
-import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
@@ -24,9 +23,8 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 enum class AppSymbolSpec(val outline: ImageVector) {
-    Courses(Icons.AutoMirrored.Outlined.FormatListBulleted),
+    Toolbox(Icons.Outlined.Apps),
     Schedule(Icons.Outlined.DateRange),
-    Grab(Icons.Outlined.MyLocation),
     Friends(Icons.Outlined.People),
     Grades(Icons.Outlined.BarChart),
     Settings(Icons.Outlined.Settings)
@@ -37,9 +35,8 @@ enum class AppSymbolSpec(val outline: ImageVector) {
 fun AppSymbol(spec: AppSymbolSpec, progress: Float, tint: Color, modifier: Modifier = Modifier, reduceMotion: Boolean = false) {
     AnimatedLineIcon(
         spec = when (spec) {
-            AppSymbolSpec.Courses -> AnimatedIconSpec.Courses
+            AppSymbolSpec.Toolbox -> AnimatedIconSpec.Courses
             AppSymbolSpec.Schedule -> AnimatedIconSpec.Calendar
-            AppSymbolSpec.Grab -> AnimatedIconSpec.Target
             AppSymbolSpec.Friends -> AnimatedIconSpec.Person
             AppSymbolSpec.Grades -> AnimatedIconSpec.Grades
             AppSymbolSpec.Settings -> AnimatedIconSpec.Settings

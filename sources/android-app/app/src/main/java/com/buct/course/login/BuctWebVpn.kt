@@ -104,7 +104,7 @@ object BuctWebVpn {
      * App 之前丢了它，网关侧会话无法和票绑定，表现为 cwmh 登录后 Newindex 立刻被踢。
      */
     @Volatile
-    private var zteCid: String = java.util.UUID.randomUUID().toString()
+    private var zteCid: String = ""
 
     /** Wengine 的会话刷新令牌；默认不主动追加，保持旧请求行为。 */
     @Volatile
@@ -770,9 +770,18 @@ object BuctWebVpn {
         return parts.joinToString("; ")
     }
 
-    /** 网关请求的 Cookie：只合并票，保持调用方原有 Cookie。 */
-    internal fun vpnCookieHeader(existingHeader: String?, ticket: String): String =
-        mergeTicketCookie(existingHeader, ticket)
+    /** 网关请求的 Cookie：票 + Wengine 客户端标识，保持调用方原有 Cookie。 */
+    internal fun vpnCookieHeader(existingHeader: String?, ticket: String): String {
+        val base = mergeTicketCookie(existingHeader, ticket)
+        val cid = zteCid.trim()
+        if (cid.isBlank()) return base
+        val names = base.split(';').mapNotNull { part ->
+            val eq = part.indexOf('=')
+            if (eq > 0) part.substring(0, eq).trim() else null
+        }
+        if (names.any { it.equals("_zte_cid_", ignoreCase = true) }) return base
+        return "$base; _zte_cid_=$cid"
+    }
 
     internal fun captureZteCid(setCookieHeaders: List<String>) {
         val cid = extractCookieValue(setCookieHeaders, "_zte_cid_")
@@ -832,7 +841,9 @@ object BuctWebVpn {
 
     private fun fetchInitialVpnTicket(): String? {
         val req = Request.Builder()
-            .url("$VPN_BASE/login")
+            // 浏览器从受保护地址进入时，网关先走 /login?cas_login=true 建立 CAS 登录流；
+            // 只用 /login 拿到的票没有待验证的 CAS 上下文，后续 token-login 会落到 failed。
+            .url("$VPN_BASE/login?cas_login=true")
             .header("User-Agent", SID_PORTAL_UA)
             .header("Accept", "text/html,application/xhtml+xml")
             .get()
@@ -1134,40 +1145,59 @@ object BuctWebVpn {
 
     private fun activateVpnTicket(initialVpnTicket: String, casTicket: String): String? {
         var ticket = initialVpnTicket
-        val activateUrl =
-            "$VPN_BASE/login?cas_login=true" +
-                "&ticket=${URLEncoder.encode(casTicket, "UTF-8")}"
-        val req = Request.Builder()
-            .url(activateUrl)
-            .header("User-Agent", SID_PORTAL_UA)
-            .header("Cookie", "$VPN_COOKIE_NAME=$ticket")
-            .get()
-            .build()
-        return vpnHttpClient.newCall(req).execute().use { resp ->
-            val rotated = extractCookieValue(resp.headers("Set-Cookie"), VPN_COOKIE_NAME)
-            if (rotated.isNotBlank()) ticket = rotated
-            if (resp.code in 300..399) {
-                if (isVpnLoginRedirect(resp)) {
-                    lastFailureReason = "activate-302-login"
-                    null
-                } else {
-                    // 与上游一致：302 到 token-login 即认为网关已接收这张票；
-                    // 真正的浏览器绑定由后续业务请求/页面完成。
-                    ticket
+        var currentUrl = "$VPN_BASE/login?cas_login=true" +
+            "&ticket=${URLEncoder.encode(casTicket, "UTF-8")}"
+        for (hop in 0 until 5) {
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", SID_PORTAL_UA)
+                .header(
+                    "Accept",
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                )
+                .header("Cookie", vpnCookieHeader(null, ticket))
+                .get()
+                .build()
+            val outcome = vpnHttpClient.newCall(req).execute().use { resp ->
+                val rotated = extractCookieValue(resp.headers("Set-Cookie"), VPN_COOKIE_NAME)
+                if (rotated.isNotBlank()) ticket = rotated
+                captureZteCid(resp.headers("Set-Cookie"))
+                val loc = resp.header("Location").orEmpty()
+                com.buct.course.util.DiagLog.i(
+                    "WebVpn",
+                    "activate#$hop HTTP ${resp.code} loc=${loc.take(220)}"
+                )
+                when {
+                    resp.code in 300..399 -> {
+                        val next = resp.request.url.resolve(loc)
+                        when {
+                            next == null -> "fail"
+                            !next.host.equals(VPN_HOST, ignoreCase = true) -> "ok"
+                            next.encodedPath.startsWith("/wengine-vpn") -> {
+                                currentUrl = next.toString()
+                                "continue"
+                            }
+                            next.encodedPath.startsWith("/login") -> "fail"
+                            else -> "ok"
+                        }
+                    }
+                    !resp.isSuccessful -> "fail"
+                    else -> {
+                        val body = resp.body?.string().orEmpty()
+                        if (body.contains("login-page-flowkey")) "fail" else "ok"
+                    }
                 }
-            } else if (!resp.isSuccessful) {
-                lastFailureReason = "activate-http-${resp.code}"
-                null
-            } else {
-                val body = resp.body?.string().orEmpty()
-                if (body.contains("login-page-flowkey")) {
-                    lastFailureReason = "activate-200-login"
-                    null
-                } else {
-                    ticket
+            }
+            when (outcome) {
+                "ok" -> return ticket
+                "fail" -> {
+                    lastFailureReason = "activate-$hop-rejected"
+                    return null
                 }
             }
         }
+        lastFailureReason = "activate-max-hops"
+        return null
     }
 
     private fun exportSidCookieHeader(jar: MatchingMemoryCookieJar): String {

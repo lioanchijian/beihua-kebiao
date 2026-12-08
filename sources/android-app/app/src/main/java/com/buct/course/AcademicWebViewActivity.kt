@@ -162,7 +162,7 @@ class AcademicWebViewActivity : ComponentActivity() {
         settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
-            setAcceptThirdPartyCookies(webViewInstance, true)
+            setAcceptThirdPartyCookies(webViewInstance, false)
         }
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
@@ -189,7 +189,9 @@ class AcademicWebViewActivity : ComponentActivity() {
                 if (request.isForMainFrame) pageError = "网页返回 HTTP ${response.statusCode}，可修改网址或搜索学校入口"
             }
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                handler.proceed()
+                handler.cancel()
+                pageError = "证书校验失败，已阻止加载。请检查网络或学校证书配置。"
+                loadingProgress = 1f
             }
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 if (request.url.scheme in setOf("data", "blob", "about") || WebLoginNavigation.isWebUrl(request.url.toString())) return null

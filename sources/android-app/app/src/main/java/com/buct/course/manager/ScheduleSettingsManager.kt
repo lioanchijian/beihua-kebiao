@@ -21,6 +21,7 @@ class ScheduleSettingsManager internal constructor(private var prefs: SharedPref
         private const val KEY_SEMESTER_START = "semester_start"
         private const val KEY_PERIOD_TIMES = "period_times"
         private const val KEY_CUSTOM_COURSES = "custom_courses"
+        private const val KEY_COURSE_OVERRIDES = "course_overrides"
         private const val KEY_PERIOD_COUNT = "period_count"
         private const val KEY_PERIOD_HEIGHT = "period_height"
         private const val KEY_SHOW_OTHER_WEEK = "show_other_week"
@@ -348,6 +349,84 @@ class ScheduleSettingsManager internal constructor(private var prefs: SharedPref
             ?.putString(customCoursesKey(accountKey), array.toString())
             ?.remove(KEY_CUSTOM_COURSES)
             ?.apply()
+        revision++
+    }
+
+    // ============ 教务课程本地覆盖 ============
+
+    /**
+     * 对教务系统拉下来的课程做本地改名/改地点/改节次。
+     * 用原课程 id 作为 key，刷新教务课表时只覆盖展示字段，不改变课程 id，
+     * 因此提醒、详情和分享仍然指向同一门课。
+     */
+    data class CourseOverride(
+        val courseId: String,
+        val name: String,
+        val location: String,
+        val teacher: String,
+        val day: Int,
+        val startPeriod: Int,
+        val endPeriod: Int,
+        val weeks: String
+    )
+
+    private fun courseOverridesKey(accountKey: String): String = "${KEY_COURSE_OVERRIDES}_$accountKey"
+
+    fun getCourseOverrides(accountKey: String = accountStorageKey()): Map<String, CourseOverride> {
+        val json = prefs?.getString(courseOverridesKey(accountKey), null) ?: return emptyMap()
+        return runCatching {
+            val array = JSONArray(json)
+            buildMap {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val id = obj.optString("courseId", "")
+                    if (id.isBlank()) continue
+                    put(
+                        id,
+                        CourseOverride(
+                            courseId = id,
+                            name = obj.optString("name", ""),
+                            location = obj.optString("location", ""),
+                            teacher = obj.optString("teacher", ""),
+                            day = obj.optInt("day", 1),
+                            startPeriod = obj.optInt("startPeriod", 1),
+                            endPeriod = obj.optInt("endPeriod", 2),
+                            weeks = obj.optString("weeks", "1-16周")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun updateCourseOverride(override: CourseOverride, accountKey: String = accountStorageKey()) {
+        if (override.courseId.isBlank()) return
+        val all = getCourseOverrides(accountKey).toMutableMap()
+        all[override.courseId] = override
+        saveCourseOverrides(all.values.toList(), accountKey)
+    }
+
+    fun removeCourseOverride(courseId: String, accountKey: String = accountStorageKey()) {
+        if (courseId.isBlank()) return
+        val all = getCourseOverrides(accountKey).toMutableMap()
+        if (all.remove(courseId) != null) saveCourseOverrides(all.values.toList(), accountKey)
+    }
+
+    private fun saveCourseOverrides(overrides: List<CourseOverride>, accountKey: String) {
+        val array = JSONArray()
+        overrides.forEach { c ->
+            array.put(JSONObject().apply {
+                put("courseId", c.courseId)
+                put("name", c.name)
+                put("location", c.location)
+                put("teacher", c.teacher)
+                put("day", c.day)
+                put("startPeriod", c.startPeriod)
+                put("endPeriod", c.endPeriod)
+                put("weeks", c.weeks)
+            })
+        }
+        prefs?.edit()?.putString(courseOverridesKey(accountKey), array.toString())?.apply()
         revision++
     }
 }

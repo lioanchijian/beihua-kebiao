@@ -52,10 +52,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -350,14 +350,6 @@ data class ScheduleCourseUi(
 
 data class PeriodTimeUi(val period: Int, val startTime: String, val endTime: String)
 
-/** 课表页「切换学年」用的选项；学期仍由已有的三段胶囊切换。 */
-data class ScheduleYearOptionUi(
-    val year: Int,
-    val label: String,
-    val shortLabel: String,
-    val isCurrent: Boolean
-)
-
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ScheduleScreen(
@@ -373,12 +365,10 @@ fun ScheduleScreen(
     onExportClick: () -> Unit = {},
     semesterIndex: Int = 0,
     onSelectSemester: (Int) -> Unit = {},
-    /** 可切换的学年列表（来自教务学期目录）；学期仍用上面的三段胶囊切换。 */
-    yearOptions: List<ScheduleYearOptionUi> = emptyList(),
-    selectedTermId: String = "",
-    /** 教务认定的当前学期；用于「当前学年」标记与高亮判断。 */
-    currentTermId: String = "",
-    onSelectYear: (Int) -> Unit = {},
+    /** 当前浏览的学年（如 2026 表示 2026-2027 学年） */
+    academicYear: Int = 0,
+    academicYears: List<Int> = emptyList(),
+    onSelectAcademicYear: (Int) -> Unit = {},
     errorMessage: String = "",
     onRetry: () -> Unit = {},
     firstWeekDate: String? = null,
@@ -394,13 +384,10 @@ fun ScheduleScreen(
     exams: List<ExamItemUi> = emptyList(),
     /** 顶栏账号芯片文案（当前账号显示名）；空串则不显示 */
     accountLabel: String = "",
-    onAccountClick: () -> Unit = {},
-    /** 查看历史学年时用该学期的第一周周一，避免日期行仍显示当前学期 */
-    semesterStartMillisOverride: Long? = null
+    onAccountClick: () -> Unit = {}
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val coroutineScope = rememberCoroutineScope()
-    var showYearPicker by remember { mutableStateOf(false) }
     val maxWeeks = com.buct.course.schedule.ScheduleMaxWeeks
     val reducedMotion = com.buct.course.ui.system.rememberGlassAccessibilityMode().reduceMotion
     val minuteClock by androidx.compose.runtime.produceState(System.currentTimeMillis()) {
@@ -432,7 +419,7 @@ fun ScheduleScreen(
         initialPage = (currentWeek - 1).coerceIn(0, maxWeeks - 1),
         pageCount = { maxWeeks }
     )
-    val semesterStartMillis = semesterStartMillisOverride ?: remember {
+    val semesterStartMillis = remember {
         com.buct.course.manager.ScheduleSettingsManager.getInstance().semesterStartDate
     }
 
@@ -553,10 +540,9 @@ fun ScheduleScreen(
                         onSelectSemester(index)
                         coroutineScope.launch { gridScrollState.scrollTo(0) }
                     },
-                    yearOptions = yearOptions,
-                    selectedTermId = selectedTermId,
-                    currentTermId = currentTermId,
-                    onOpenYearPicker = { showYearPicker = true },
+                    academicYear = academicYear,
+                    academicYears = academicYears,
+                    onSelectAcademicYear = onSelectAcademicYear,
                     collapseFraction = headerCollapse,
                     sampleBackdrop = headerSampleBackdrop,
                     dayView = dayView,
@@ -614,9 +600,9 @@ fun ScheduleScreen(
                     pageSpacing = 0.dp
                 ) { page ->
                     val weekNumber = page + 1
-                    val displayedCourses = remember(courses, conflictIds, liveIds, weekNumber, actualWeek, semesterIndex, selectedTermId, currentTermId) {
+                    val displayedCourses = remember(courses, conflictIds, liveIds, weekNumber, actualWeek, semesterIndex) {
                         courses.map { it.copy(hasConflict = it.id in conflictIds,
-                            isCurrent = selectedTermId == currentTermId && weekNumber == actualWeek && it.id in liveIds) }
+                            isCurrent = semesterIndex == 0 && weekNumber == actualWeek && it.id in liveIds) }
                     }
                     Box(
                         Modifier.fillMaxSize().graphicsLayer {
@@ -679,19 +665,6 @@ fun ScheduleScreen(
             }
         }
     }
-    if (showYearPicker) {
-        AcademicYearPickerDialog(
-            years = yearOptions,
-            selectedTermId = selectedTermId,
-            currentTermId = currentTermId,
-            onSelect = { year ->
-                showYearPicker = false
-                onSelectYear(year)
-                coroutineScope.launch { gridScrollState.scrollTo(0) }
-            },
-            onDismiss = { showYearPicker = false }
-        )
-    }
     }
 }
 
@@ -704,10 +677,10 @@ fun WeekHeaderCompact(
     onExportClick: () -> Unit = {},
     semesterIndex: Int = 0,
     onSelectSemester: (Int) -> Unit = {},
-    yearOptions: List<ScheduleYearOptionUi> = emptyList(),
-    selectedTermId: String = "",
-    currentTermId: String = "",
-    onOpenYearPicker: () -> Unit = {},
+    /** 当前浏览的学年（如 2026 表示 2026-2027 学年） */
+    academicYear: Int = 0,
+    academicYears: List<Int> = emptyList(),
+    onSelectAcademicYear: (Int) -> Unit = {},
     accountLabel: String = "",
     onAccountClick: () -> Unit = {},
     /** 0=未滚动（大标题直接浮在课表上）、1=已上划（收拢成一条悬浮玻璃）。 */
@@ -742,17 +715,6 @@ fun WeekHeaderCompact(
     val titleColor = MaterialTheme.colorScheme.onSurface
 
     val collapse = collapseFraction.coerceIn(0f, 1f)
-    val selectedYear = selectedTermId.substringBefore('-').toIntOrNull() ?: 0
-    val currentYear = currentTermId.substringBefore('-').toIntOrNull() ?: 0
-    val yearOption = yearOptions.firstOrNull { it.year == selectedYear }
-    // 折叠时把学期信息挤进标题：历史学年带学年，当前学年只带学期名，避免挤压标题。
-    val termPrefixText = buildString {
-        if (selectedYear > 0 && selectedYear != currentYear) {
-            append("${selectedYear % 100}/${(selectedYear + 1) % 100} ")
-        }
-        append(when (semesterIndex) { 0 -> "第一学期"; 1 -> "第二学期"; else -> "小学期" })
-        append(" · ")
-    }
 
     // 顶栏玻璃把自己的渲染结果导出到这一层，供板上的芯片二次采样，
     // 于是芯片折射「壁纸 + 滚动网格 + 顶栏玻璃」三者的合成——玻璃叠玻璃。
@@ -849,7 +811,7 @@ fun WeekHeaderCompact(
                             // 「下学期 ·」从左侧挤出、把标题推向右，标题同时在缩字号。
                             // 一段连续形变，而不是字符串在某一帧突变。
                             SemesterTitlePrefix(
-                                text = termPrefixText,
+                                text = when (semesterIndex) { 0 -> "第一学期 · "; 1 -> "第二学期 · "; else -> "小学期 · " },
                                 fontSize = headerMetrics.prefixFontSize,
                                 progress = ((collapse - 0.45f) / 0.55f).coerceIn(0f, 1f)
                             )
@@ -865,13 +827,12 @@ fun WeekHeaderCompact(
                                 letterSpacing = 0.sp,
                                 maxLines = 1
                             )
-                            if (yearOptions.isNotEmpty()) {
-                                Spacer(Modifier.width(8.dp))
-                                TermYearChip(
-                                    label = yearOption?.shortLabel ?: "学年",
-                                    highlighted = selectedYear != currentYear,
-                                    collapse = collapse,
-                                    onClick = onOpenYearPicker
+                            if (academicYears.isNotEmpty() && academicYear > 0) {
+                                Spacer(Modifier.width(10.dp))
+                                AcademicYearChip(
+                                    academicYear = academicYear,
+                                    years = academicYears,
+                                    onSelect = onSelectAcademicYear
                                 )
                             }
                         }
@@ -891,7 +852,10 @@ fun WeekHeaderCompact(
                                 .clipToBounds(),
                             contentAlignment = Alignment.CenterStart
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 SemesterCapsuleToggle(
                                     semesterIndex = semesterIndex,
                                     onSelect = onSelectSemester,
@@ -1181,6 +1145,116 @@ private fun CompactWeekdayLabel(
 }
 
 @Composable
+private fun AcademicYearChip(
+    academicYear: Int,
+    years: List<Int>,
+    onSelect: (Int) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val backdrop = com.buct.course.ui.system.LocalControlBackdrop.current
+    val optics = rememberInteractiveOptics()
+    Box {
+        Row(
+            modifier = Modifier
+                .height(HeaderSegmentHeight)
+                .adaptiveGlassChip(backdrop, RoundedCornerShape(50), optics, enabled = true, interactive = true)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { expanded = true }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "$academicYear-${academicYear + 1}",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = "选择学年",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        AcademicYearPickerDialog(
+            visible = expanded,
+            academicYear = academicYear,
+            years = years,
+            onSelect = { year ->
+                expanded = false
+                if (year != academicYear) onSelect(year)
+            },
+            onDismiss = { expanded = false }
+        )
+    }
+}
+
+@Composable
+private fun AcademicYearPickerDialog(
+    visible: Boolean,
+    academicYear: Int,
+    years: List<Int>,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (!visible) return
+    SystemDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "选择学年",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        dismissButton = {
+            com.buct.course.ui.system.SystemSecondaryButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            years.forEach { year ->
+                val selected = year == academicYear
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        )
+                        .clickable { onSelect(year) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$year-${year + 1} 学年",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "当前学年",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SemesterCapsuleToggle(
     semesterIndex: Int,
     onSelect: (Int) -> Unit,
@@ -1277,150 +1351,6 @@ private fun TodayChip(
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary,
             maxLines = 1
-        )
-    }
-}
-
-/** 学年芯片：显示正在查看的学年，点开就是「选择学年」。查看历史学年时染成主题色。 */
-@Composable
-private fun TermYearChip(
-    label: String,
-    highlighted: Boolean,
-    collapse: Float,
-    onClick: () -> Unit
-) {
-    val backdrop = com.buct.course.ui.system.LocalControlBackdrop.current
-    val optics = rememberInteractiveOptics()
-    val chipHeight = (34f - 4f * collapse.coerceIn(0f, 1f)).dp
-    val tint = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    Row(
-        modifier = Modifier
-            .height(chipHeight)
-            .adaptiveGlassChip(backdrop, CircleShape, optics, enabled = true, interactive = true)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            )
-            .graphicsLayer {
-                applyChipContentDeformation(
-                    optics,
-                    2.dp.toPx(),
-                    0.02f,
-                    0.02f,
-                    com.buct.course.ui.system.GlassRecipe.ChipContentDeformDamping
-                )
-            }
-            .padding(horizontal = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(1.dp)
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = tint,
-            maxLines = 1
-        )
-        Icon(
-            imageVector = Icons.Outlined.KeyboardArrowDown,
-            contentDescription = "选择学年",
-            tint = tint.copy(alpha = 0.75f),
-            modifier = Modifier.size(12.dp)
-        )
-    }
-}
-
-/** 学年选择器：只切学年，学期继续用课表页已有的三段胶囊。 */
-@Composable
-private fun AcademicYearPickerDialog(
-    years: List<ScheduleYearOptionUi>,
-    selectedTermId: String,
-    currentTermId: String,
-    onSelect: (Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val selectedYear = selectedTermId.substringBefore('-').toIntOrNull()
-    val currentYear = currentTermId.substringBefore('-').toIntOrNull()
-    SystemDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "选择学年",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        dismissButton = {
-            com.buct.course.ui.system.SystemSecondaryButton(
-                text = "关闭",
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 360.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (years.isEmpty()) {
-                Text(
-                    text = "还没有拿到学年目录，先联网同步一次课表即可读取教务开放的学年。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            years.forEach { option ->
-                val selected = option.year == selectedYear
-                val isCurrent = option.year == currentYear
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f),
-                            RoundedCornerShape(14.dp)
-                        )
-                        .clickable(enabled = !selected) { onSelect(option.year) }
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "${option.label} 学年",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (isCurrent) {
-                        Text(
-                            text = "当前学年",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    if (selected) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = "已选择",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "切到往年学年后，用上面的「第一学期 / 第二学期 / 小学期」继续切学期；历史课表只读。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

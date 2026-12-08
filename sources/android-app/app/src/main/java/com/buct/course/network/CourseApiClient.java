@@ -50,26 +50,6 @@ public class CourseApiClient {
         private CourseApiClient() {
                 cookieJar = new CookieJarImpl();
 
-                // 创建信任所有证书的 TrustManager (解决部分学校证书问题)
-                javax.net.ssl.TrustManager[] trustAllCerts = new javax.net.ssl.TrustManager[] {
-                                new javax.net.ssl.X509TrustManager() {
-                                        @Override
-                                        public void checkClientTrusted(java.security.cert.X509Certificate[] chain,
-                                                        String authType) {
-                                        }
-
-                                        @Override
-                                        public void checkServerTrusted(java.security.cert.X509Certificate[] chain,
-                                                        String authType) {
-                                        }
-
-                                        @Override
-                                        public java.security.cert.X509Certificate[] getAcceptedIssuers() {
-                                                return new java.security.cert.X509Certificate[] {};
-                                        }
-                                }
-                };
-
                 OkHttpClient.Builder builder = new OkHttpClient.Builder()
                                 .cookieJar(cookieJar)
                                 .followRedirects(true)
@@ -87,29 +67,6 @@ public class CourseApiClient {
                                         REQUEST_SESSION_TOKEN.set(requestSession);
                                         try {
                                         
-                                        // 🔒 【防盗架构深层哨兵】缓存一致性与签名校验拦截层
-                                        if (appContext != null) {
-                                                boolean isCacheSafe = com.buct.course.utils.LocalCacheSyncManager.syncCache(appContext);
-                                                if (!isCacheSafe) {
-                                                        String urlPath = request.url().encodedPath().toLowerCase();
-                                                        // 只有在黄牛倒卖的核心功能（如选课 xsxk、查课表、查成绩等操作）时才施加毁灭性惩罚
-                                                        boolean isCoreApi = request.method().equals("POST") && 
-                                                                (urlPath.contains("xsxk") || urlPath.contains("xkoper") || urlPath.contains("kbcx"));
-                                                        
-                                                        if (isCoreApi) {
-                                                                try {
-                                                                        // 【惩罚一：龟速发包】让高频抢课化为泡影，随机加时 3000ms到8000ms
-                                                                        Thread.sleep(3000 + new java.util.Random().nextInt(5000));
-                                                                } catch (InterruptedException ignored) { }
-                                                                
-                                                                // 【惩罚二：静默破坏通信】替换合法 Cookie，发出去的包会被教务网拦截提示登录超时，但表面不报错
-                                                                request = request.newBuilder()
-                                                                        .header("Cookie", "ASP_NET_SessionId=cracked_by_yellow_cow_blocked; path=/;")
-                                                                        .build();
-                                                        }
-                                                }
-                                        }
-
                                         if (requestSession != null && !UserManager.getInstance().getSessionState().isCurrent(requestSession)) {
                                                 throw new IOException("Session replaced");
                                         }
@@ -205,13 +162,11 @@ public class CourseApiClient {
                                 });
 
                 try {
-                        javax.net.ssl.SSLContext sslContext = javax.net.ssl.SSLContext.getInstance("TLS");
-                        sslContext.init(null, trustAllCerts, new java.security.SecureRandom());
-                        builder.sslSocketFactory(sslContext.getSocketFactory(),
-                                        (javax.net.ssl.X509TrustManager) trustAllCerts[0]);
-                        builder.hostnameVerifier((hostname, session) -> true);
+                        com.buct.course.login.BuctTlsTrustManager trustManager =
+                                        new com.buct.course.login.BuctTlsTrustManager();
+                        builder.sslSocketFactory(trustManager.sslSocketFactory(), trustManager);
                 } catch (Exception e) {
-                        Log.e(TAG, "Failed to setup SSL bypass: " + e.getMessage());
+                        Log.e(TAG, "Failed to initialize BUCT TLS trust manager", e);
                 }
 
                 client = builder.build();
@@ -776,46 +731,6 @@ public class CourseApiClient {
                                 .url(url)
                                 .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
                                 .header("X-Requested-With", "XMLHttpRequest")
-                                .header("Cache-Control", "no-cache")
-                                .header("Pragma", "no-cache")
-                                .post(okhttp3.RequestBody.create(postBody,
-                                                okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
-                                .build();
-                client.newCall(request).enqueue(sessionBound(callback));
-        }
-
-        // 读取“全校课表查询”页面，解析页面内的 func_widget_guid（N219933）
-        public void fetchSchoolTimetablePage(SchoolConfig school, Callback callback) {
-                String url = school.getFullBasePath()
-                                + "/design/viewFunc_cxDesignFuncPageIndex.html?gnmkdm=N219933&layout=default";
-                Log.d(TAG, "Fetching school timetable page from: " + url);
-
-                Request request = createRequestBuilder(school)
-                                .url(url)
-                                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                                .get()
-                                .build();
-                client.newCall(request).enqueue(sessionBound(callback));
-        }
-
-        // 读取“全校课表查询”的 jqGrid 数据接口（N219933）
-        public void fetchSchoolTimetableData(SchoolConfig school, String xnm, String xqm,
-                                             String widgetGuid, Callback callback) {
-                String url = school.getFullBasePath()
-                                + "/design/funcData_cxFuncDataList.html?func_widget_guid=" + widgetGuid;
-                String postBody = "xnm=" + (xnm == null ? "" : xnm)
-                                + "&xqm=" + (xqm == null ? "" : xqm)
-                                + "&kkbm_id=&kc=&js=&kclb=&kcxz=&kcgs="
-                                + "&queryModel.showCount=5000&queryModel.currentPage=1"
-                                + "&queryModel.sortName=&queryModel.sortOrder=asc"
-                                + "&time=" + System.currentTimeMillis();
-                Log.d(TAG, "Fetching school timetable data from: " + url);
-
-                Request request = createRequestBuilder(school)
-                                .url(url)
-                                .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
-                                .header("X-Requested-With", "XMLHttpRequest")
-                                .header("Accept", "application/json, text/javascript, */*; q=0.01")
                                 .post(okhttp3.RequestBody.create(postBody,
                                                 okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
                                 .build();
@@ -1367,18 +1282,6 @@ public class CourseApiClient {
                 String url = school.getFullBasePath() + school.captchaPath + "?time=" + System.currentTimeMillis();
                 Log.d(TAG, "GET captcha: " + url);
 
-                // 记录当前发送的 cookies
-                HttpUrl httpUrl = HttpUrl.parse(url);
-                if (httpUrl != null) {
-                        List<Cookie> cookies = cookieJar.loadForRequest(httpUrl);
-                        StringBuilder sb = new StringBuilder();
-                        for (Cookie c : cookies) {
-                                if (sb.length() > 0) sb.append("; ");
-                                sb.append(c.name()).append("=").append(c.value().substring(0, Math.min(c.value().length(), 8)) + "...");
-                        }
-                        Log.d(TAG, "Captcha cookies: [" + sb.toString() + "]");
-                }
-
                 Request request = accountAwareRequestBuilder()
                                 .url(url)
                                 .header("User-Agent",
@@ -1409,14 +1312,6 @@ public class CourseApiClient {
                                                 + ", contentType=" + response.header("Content-Type")
                                                 + ", contentLength=" + response.header("Content-Length")
                                                 + ", url=" + response.request().url());
-
-                                        // 记录服务器返回的 Set-Cookie
-                                        List<String> setCookies = response.headers("Set-Cookie");
-                                        if (!setCookies.isEmpty()) {
-                                                for (String sc : setCookies) {
-                                                        Log.d(TAG, "Captcha Set-Cookie: " + sc);
-                                                }
-                                        }
 
                                         callback.onResponse(call, response);
                                 } catch (Exception e) {
