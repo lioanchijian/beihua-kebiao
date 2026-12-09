@@ -87,6 +87,3 @@ app\build\outputs\apk\release\app-release.apk
 
 本项目以 **GPL-3.0** 发布，完整源码即本仓库。再分发请保留 `LICENSE`、[CREDITS.md](CREDITS.md)、[NOTICE](NOTICE)
 以及源码中的原始版权声明，并说明你的修改。
-
-校园服务数据层的一部分取自 [BUCT One（STAR-10086/buct-one）](https://github.com/STAR-10086/buct-one)，
-按 GPL-3.0 使用；具体范围和修改说明见 `CREDITS.md` 与 `NOTICE`。
