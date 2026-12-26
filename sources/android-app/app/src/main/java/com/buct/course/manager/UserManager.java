@@ -34,7 +34,6 @@ public class UserManager {
     private List<Course> selectedCourses = new ArrayList<>();
 
     private static final String PREFS_NAME = "course_selector_prefs";
-    private static final String KEY_CUSTOM_SCHOOLS = "custom_schools";
     private static final String KEY_COOKIE = "saved_cookie";
     private static final String KEY_LOGGED_IN = "is_logged_in";
     private static final String KEY_STUDENT_NAME = "student_name";
@@ -51,7 +50,6 @@ public class UserManager {
     // 默认学校列表
     private final List<SchoolConfig> defaultSchools = new ArrayList<>();
     // 自定义学校列表
-    private final List<SchoolConfig> customSchools = new ArrayList<>();
 
     public static class AccountRecord {
         public String key = "";
@@ -110,16 +108,17 @@ public class UserManager {
     }
 
     // 初始化 Context（在 Application 或 Activity 中调用）
-    public void init(Context context) {
+    public synchronized void init(Context context) {
+        if (appContext != null) return;
         this.appContext = context.getApplicationContext();
-        loadCustomSchools();
         if (!isDemoMode) {
             loadLoginState(); // 演示会话只存活在当前进程，不允许持久化状态覆盖它
         }
     }
 
     public void setCurrentSchool(SchoolConfig school) {
-        this.currentSchool = school;
+        if (school != null && getSchoolById(school.id) == null) return;
+        this.currentSchool = school == null ? null : getSchoolById(school.id);
         saveLoginState(); // 保存学校选择
     }
 
@@ -127,12 +126,8 @@ public class UserManager {
         return currentSchool;
     }
 
-    // 获取所有学校（默认 + 自定义）
     public List<SchoolConfig> getSupportedSchools() {
-        List<SchoolConfig> all = new ArrayList<>();
-        all.addAll(defaultSchools);
-        all.addAll(customSchools);
-        return all;
+        return new ArrayList<>(defaultSchools);
     }
 
     // 根据ID查找学校
@@ -143,98 +138,6 @@ public class UserManager {
             }
         }
         return null;
-    }
-
-    // 添加自定义学校
-    public void addCustomSchool(SchoolConfig school) {
-        // 检查是否已存在
-        for (SchoolConfig s : getSupportedSchools()) {
-            if (s.domain.equals(school.domain)) {
-                return; // 已存在，不添加
-            }
-        }
-        customSchools.add(school);
-        saveCustomSchools();
-    }
-
-    // 删除自定义学校
-    public void removeCustomSchool(String schoolId) {
-        customSchools.removeIf(s -> s.id.equals(schoolId));
-        saveCustomSchools();
-    }
-
-    // 更新学校配置
-    public void updateSchoolConfig(SchoolConfig updatedSchool) {
-        // 更新自定义学校
-        for (int i = 0; i < customSchools.size(); i++) {
-            if (customSchools.get(i).id.equals(updatedSchool.id)) {
-                customSchools.set(i, updatedSchool);
-                saveCustomSchools();
-                // 同时更新 currentSchool
-                if (currentSchool != null && currentSchool.id.equals(updatedSchool.id)) {
-                    currentSchool = updatedSchool;
-                }
-                return;
-            }
-        }
-
-        // 更新默认学校
-        for (int i = 0; i < defaultSchools.size(); i++) {
-            if (defaultSchools.get(i).id.equals(updatedSchool.id)) {
-                defaultSchools.set(i, updatedSchool);
-                // 同时更新 currentSchool
-                if (currentSchool != null && currentSchool.id.equals(updatedSchool.id)) {
-                    currentSchool = updatedSchool;
-                }
-                return;
-            }
-        }
-    }
-
-    // 保存自定义学校到 SharedPreferences
-    private void saveCustomSchools() {
-        if (appContext == null)
-            return;
-
-        try {
-            JSONArray arr = new JSONArray();
-            for (SchoolConfig school : customSchools) {
-                arr.put(school.toJson());
-            }
-
-            SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            prefs.edit().putString(KEY_CUSTOM_SCHOOLS, arr.toString()).apply();
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-
-    // 从 SharedPreferences 加载自定义学校
-    private void loadCustomSchools() {
-        if (appContext == null)
-            return;
-
-        customSchools.clear();
-        try {
-            SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String json = prefs.getString(KEY_CUSTOM_SCHOOLS, "[]");
-            Log.d(TAG, "加载自定义学校 JSON: " + json);
-
-            JSONArray arr = new JSONArray(json);
-
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject obj = arr.getJSONObject(i);
-                SchoolConfig school = SchoolConfig.fromJson(obj);
-                if (school != null && !school.domain.isEmpty()) {
-                    customSchools.add(school);
-                    Log.d(TAG, "加载自定义学校: id=" + school.id + ", name=" + school.name);
-                }
-            }
-            Log.d(TAG, "自定义学校加载完成, 共 " + customSchools.size() + " 个");
-        } catch (Exception e) {
-            Log.e(TAG, "加载自定义学校失败: " + e.getMessage());
-            e.printStackTrace();
-        }
     }
 
     // ========== Cookie、登录状态与账号记录持久化 ==========
@@ -267,7 +170,7 @@ public class UserManager {
                 upsertCurrentAccountRecord();
             }
 
-            Log.d(TAG, "登录状态已保存: isLoggedIn=" + isLoggedIn + ", student=" + studentName);
+            Log.d(TAG, "登录状态已保存: isLoggedIn=" + isLoggedIn);
         } catch (Exception e) {
             Log.e(TAG, "保存登录状态失败: " + e.getMessage());
         }
@@ -296,7 +199,13 @@ public class UserManager {
                     Log.d(TAG, "学校恢复成功: " + currentSchool.name);
                 } else {
                     Log.w(TAG, "找不到保存的学校 ID: " + schoolId + ", 可用学校: " + listSchoolIds());
-                    // 保持默认学校不变
+                    // 旧版外校账号保留在本机，不能把其凭据装入北化会话。
+                    currentSchool = null;
+                    currentAccountKey = "";
+                    savedCookie = "";
+                    studentName = studentId = "";
+                    isLoggedIn = false;
+                    return;
                 }
             } else {
                 Log.d(TAG, "没有保存的学校 ID，使用默认学校");
@@ -312,7 +221,7 @@ public class UserManager {
                 }
             }
 
-            Log.d(TAG, "登录状态已加载: isLoggedIn=" + isLoggedIn + ", student=" + studentName + ", school="
+            Log.d(TAG, "登录状态已加载: isLoggedIn=" + isLoggedIn + ", school="
                     + (currentSchool != null ? currentSchool.name : "null"));
         } catch (Exception e) {
             Log.e(TAG, "加载登录状态失败: " + e.getMessage());
@@ -429,7 +338,7 @@ public class UserManager {
         if (appContext != null) {
             CredentialStore.INSTANCE.remove(appContext, accountKey);
         }
-        Log.d(TAG, "已删除账号密码: " + accountKey);
+        Log.d(TAG, "已删除账号密码");
     }
 
     /**
@@ -460,7 +369,7 @@ public class UserManager {
             Log.w(TAG, "清理账号 Cookie 失败: " + e.getMessage());
         }
 
-        Log.d(TAG, "已删除账号: " + accountKey + " (removed=" + removed + ")");
+        Log.d(TAG, "已删除账号: " + removed);
         return storageKey;
     }
 
@@ -516,7 +425,6 @@ public class UserManager {
             saveAccountRecords(accounts);
             currentAccountKey = record.key;
             prefs.edit().putString(KEY_CURRENT_ACCOUNT_KEY, currentAccountKey).apply();
-            Log.d(TAG, "已迁移旧版单账号状态: " + record.studentName);
         } catch (Exception e) {
             Log.w(TAG, "迁移旧版账号状态失败: " + e.getMessage());
         }
@@ -649,7 +557,9 @@ public class UserManager {
     }
 
     public List<AccountRecord> getSavedAccounts() {
-        return new ArrayList<>(loadAccountRecords());
+        List<AccountRecord> supported = new ArrayList<>(loadAccountRecords());
+        supported.removeIf(record -> getSchoolById(record.schoolId) == null);
+        return supported;
     }
 
     public List<AccountRecord> getAccountsForCurrentSchool() {
@@ -741,7 +651,7 @@ public class UserManager {
         if (persist && appContext != null) {
             com.buct.course.widget.ScheduleWidget.Companion.refreshAllWidgets(appContext);
         }
-        Log.d(TAG, "已切换账号: " + studentName + " @ " + school.name);
+        Log.d(TAG, "已切换账号: " + school.name);
         return true;
     }
 

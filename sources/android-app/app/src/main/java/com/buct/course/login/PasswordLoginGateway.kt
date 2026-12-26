@@ -19,13 +19,10 @@ interface PasswordLoginGateway {
 
 object PasswordLoginGatewayFactory {
     fun create(school: SchoolConfig): PasswordLoginGateway =
-        if (school.id == TYUST_SCHOOL_ID) TyustSsoLoginManager()
-        else if (school.id == ZJUT_SCHOOL_ID) ZjutSsoLoginManager()
-        else if (school.id == BUCT_SCHOOL_ID) BuctSsoLoginManager()
-        else if (com.buct.course.academic.AcademicGatewayFactory.supports(school)) com.buct.course.academic.AcademicPasswordLoginGateway(school)
-        else PasswordLoginManager()
-
-    private const val TYUST_SCHOOL_ID = "tyust"
-    private const val ZJUT_SCHOOL_ID = "zjut"
-    private const val BUCT_SCHOOL_ID = "buct"
+        when {
+            school.id == "buct" && school.domain == "jwglxt.buct.edu.cn" -> BuctSsoLoginManager()
+            com.buct.course.academic.AcademicGatewayFactory.supports(school) ->
+                com.buct.course.academic.AcademicPasswordLoginGateway(school)
+            else -> error("仅支持北京化工大学本科生和研究生")
+        }
 }

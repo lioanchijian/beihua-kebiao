@@ -1,15 +1,6 @@
 package com.buct.course.network
 
 import com.buct.course.model.SchoolConfig
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.Response
-import org.json.JSONObject
-import java.io.IOException
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-
 data class EmptyClassroom(
     val id: String,
     val code: String,
@@ -25,9 +16,6 @@ data class EmptyClassroom(
 data class EmptyClassroomCampus(val id: Int, val label: String)
 
 object EmptyClassroomApi {
-    /** 教务侧表示「未登录」的 HTTP 状态码。 */
-    private val SESSION_EXPIRED_HTTP_CODES = setOf(401, 403, 901)
-
     private val fakeRoomPattern = Regex("^北\\d.*")
     val campuses = listOf(
         EmptyClassroomCampus(0, "全部"),
@@ -86,105 +74,34 @@ object EmptyClassroomApi {
         week: Int,
         day: Int,
         period: Int
-    ): List<EmptyClassroom> = suspendCancellableCoroutine { continuation ->
-        CourseApiClient.getInstance().fetchEmptyClassrooms(
-            school, xnm, xqm, campusId, week, day, period,
-            object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isActive) continuation.resumeWithException(e)
-                }
+    ): List<EmptyClassroom> = parse(academicRows { page ->
+        academicBody { callback ->
+            CourseApiClient.getInstance().fetchEmptyClassrooms(
+                school, xnm, xqm, campusId, week, day, period, page, callback
+            )
+        }
+    })
 
-                override fun onResponse(call: Call, response: Response) {
-                    response.use { result ->
-                        if (!result.isSuccessful) {
-                            if (continuation.isActive) {
-                                // 北化教务未登录时直接回 HTTP 901（也有 401/403 的情况）
-                                continuation.resumeWithException(
-                                    if (result.code in SESSION_EXPIRED_HTTP_CODES) {
-                                        SessionExpiredException(result.code)
-                                    } else {
-                                        IOException("HTTP ${result.code}")
-                                    }
-                                )
-                            }
-                            return
-                        }
-                        val body = result.body?.string().orEmpty()
-                        val expiredCode = expiredBusinessCode(body)
-                        if (expiredCode != null) {
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(SessionExpiredException(expiredCode))
-                            }
-                            return
-                        }
-                        val parsed = runCatching { parse(body) }
-                        if (continuation.isActive) {
-                            parsed.onSuccess { continuation.resume(it) }
-                                .onFailure {
-                                    // 被网关重定向成登录页时 JSON 解析会失败，这里再兜一层
-                                    continuation.resumeWithException(
-                                        if (looksLikeLoginPage(body)) SessionExpiredException(901) else it
-                                    )
-                                }
-                        }
-                    }
-                }
-            }
-        )
-    }
-
-    /**
-     * 正方接口有时 HTTP 200 但业务码表示未登录。
-     * 返回非空即视为会话失效，值为业务码（901 等）。
-     */
-    private fun expiredBusinessCode(body: String): Int? {
-        val trimmed = body.trim()
-        if (!trimmed.startsWith("{")) return null
-        val root = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
-        val raw = when {
-            root.has("code") -> root.optString("code", "")
-            root.has("status") -> root.optString("status", "")
-            else -> ""
-        }.trim()
-        val code = raw.toIntOrNull() ?: return null
-        return code.takeIf { it == 901 || it == 401 || it == 403 }
-    }
-
-    /** 登录页兜底判定：网关拦截后返回的是统一身份认证 HTML 而不是 JSON。 */
-    private fun looksLikeLoginPage(body: String): Boolean {
-        if (body.isBlank()) return false
-        val lower = body.lowercase()
-        val markers = listOf(
-            "authserver/login",
-            "loginname",
-            "统一身份认证",
-            "用户登录",
-            "请先登录",
-            "login_form",
-            "caslogin"
-        )
-        val hasHtml = lower.contains("<html") || lower.contains("<form")
-        return hasHtml && markers.any { lower.contains(it) }
-    }
-
-    private fun parse(body: String): List<EmptyClassroom> {
-        val root = JSONObject(body)
-        val items = root.optJSONArray("items") ?: return emptyList()
+    internal fun parse(items: org.json.JSONArray): List<EmptyClassroom> {
         val result = ArrayList<EmptyClassroom>(items.length())
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
-            if (item.optString("sfybyy") == "1") continue
+            if (item.optString("sfybyy").trim() == "1") continue
             val name = item.optString("cdmc").trim()
-            if (name.isEmpty()) continue
+            if (name.isEmpty() || name == "null") continue
             val code = item.optString("cdbh").trim()
-            if (fakeRoomPattern.matches(name) || fakeRoomPattern.matches(code)) continue
-            val id = item.optString("cd_id").ifBlank { "$code|$name" }
+            val rawBuilding = item.optString("jxlmc").trim().takeUnless { it == "null" }.orEmpty()
+            val building = SchoolTimetableParser.northBuilding(name, rawBuilding)
+            // 部分真实教室的编号也是北+数字，只排除没有实体楼栋信息的占位场地。
+            if (fakeRoomPattern.matches(name) && building.isBlank()) continue
+            val id = item.optString("cd_id").trim().takeUnless { it.isBlank() || it == "null" || it == "0" }
+                ?: "${item.optString("xqmc")}|$building|$code|$name"
             result += EmptyClassroom(
                 id = id,
                 code = code,
                 name = name,
                 campus = item.optString("xqmc").trim(),
-                building = item.optString("jxlmc").trim(),
+                building = building,
                 floor = item.optString("lch").trim(),
                 type = item.optString("cdlbmc").trim(),
                 seats = item.optInt("zws", 0),

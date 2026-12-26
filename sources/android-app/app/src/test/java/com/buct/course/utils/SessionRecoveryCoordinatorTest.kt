@@ -9,17 +9,32 @@ class SessionRecoveryCoordinatorTest {
     private class Fixture {
         val sessions = SessionStateStore().apply { replace("A") }
         var clock = 0L
+        var network = 1L
         var available = true
         var cookie = "original"
         var cancelled = 0
         val requests = mutableListOf<(LoginRecoveryOutcome) -> Unit>()
         val coordinator = SessionRecoveryCoordinator(sessions, { clock }, { available },
+            networkHandle = { network },
             login = { _, done -> requests += done; { cancelled++ } },
             install = { token, value ->
                 if (sessions.isCurrent(token)) { cookie = value; sessions.replace(token.accountStorageKey) } else null
             })
         fun succeed(index: Int = requests.lastIndex, value: String = "fresh") = requests[index](LoginRecoveryOutcome.Cookie(value))
         fun fail(index: Int = requests.lastIndex) = requests[index](LoginRecoveryOutcome.Failure(RecoveryFailure.Network))
+    }
+
+    @Test fun recentLoginIsReusableOnlyOnTheSameNetworkAndBeforeExpiry() {
+        val f = Fixture()
+        val token = f.sessions.token
+        f.coordinator.loginSucceeded(token)
+        assertTrue(f.coordinator.recentlyRenewed(token, 300_000))
+        f.network = 2L
+        assertFalse(f.coordinator.recentlyRenewed(token, 300_000))
+        f.coordinator.loginSucceeded(token)
+        assertTrue(f.coordinator.recentlyRenewed(token, 300_000))
+        f.sessions.expire(token)
+        assertFalse(f.coordinator.recentlyRenewed(token, 300_000))
     }
 
     @Test fun automaticAndManualRecoveryShareOneLoginAndPublishNewVersion() {

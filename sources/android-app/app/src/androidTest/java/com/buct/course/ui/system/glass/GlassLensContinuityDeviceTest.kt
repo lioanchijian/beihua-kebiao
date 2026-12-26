@@ -175,8 +175,8 @@ class GlassLensContinuityDeviceTest {
 
     @Test fun settledNavigationReplaysWithoutWaitingForBackdropReadback() {
         val selected = mutableIntStateOf(3)
-        val destinations = listOf(BottomNavItem.Courses, BottomNavItem.Schedule,
-            BottomNavItem.Grab, BottomNavItem.Grades, BottomNavItem.Settings)
+        val destinations = listOf(BottomNavItem.Toolbox, BottomNavItem.Schedule,
+            BottomNavItem.Friends, BottomNavItem.Grades, BottomNavItem.Settings)
         compose.setContent {
             CourseSelectorTheme {
                 val backdrop = rememberLayerBackdrop()

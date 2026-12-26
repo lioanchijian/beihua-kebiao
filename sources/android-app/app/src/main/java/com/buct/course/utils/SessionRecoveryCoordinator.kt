@@ -25,11 +25,25 @@ class SessionRecoveryCoordinator(
     private val canRestore: () -> Boolean,
     private val login: (SessionToken, (LoginRecoveryOutcome) -> Unit) -> (() -> Unit),
     private val install: (SessionToken, String) -> SessionToken?,
-    private val cooldownMs: Long = 60_000L
+    private val cooldownMs: Long = 60_000L,
+    private val networkHandle: () -> Long = { 0L }
 ) {
     private class Operation(val listeners: MutableList<(SessionRecoveryResult) -> Unit>) {
         var cancel: (() -> Unit)? = null
     }
+    private data class Success(val token: SessionToken, val at: Long, val network: Long)
+    private var lastSuccess: Success? = null
+
+    @Synchronized fun loginSucceeded(token: SessionToken) {
+        if (sessions.isCurrent(token)) lastSuccess = Success(token, now(), networkHandle())
+    }
+
+    @Synchronized fun recentlyRenewed(token: SessionToken, windowMs: Long): Boolean =
+        lastSuccess?.let { (installed, at, network) ->
+            installed == token && sessions.isCurrent(token) && !sessions.state.value.expired &&
+                now() - at in 0 until windowMs && networkHandle() == network
+        } == true
+
     private val pending = mutableMapOf<SessionToken, Operation>()
     private val failures = mutableMapOf<SessionToken, Long>()
     private val mutableState = MutableStateFlow(SessionRecoveryState(sessions.token, RecoveryPhase.Idle))
@@ -96,6 +110,7 @@ class SessionRecoveryCoordinator(
         }
         when (result) {
             is SessionRecoveryResult.Recovered -> {
+                loginSucceeded(result.token)
                 failures.remove(expected)
                 mutableState.value = SessionRecoveryState(result.token, RecoveryPhase.Idle)
             }

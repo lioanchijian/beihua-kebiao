@@ -1,5 +1,5 @@
 import json, io, os, shutil, hashlib, zipfile
-root = r'D:\lwh\北化课表 - 副本'
+root = r'<项目目录>'
 site = os.path.join(root, 'website')
 apk_src = os.path.join(root, 'release', 'test', 'beihua-kebiao-1.0.9.10-android16-test.apk')
 apk_dst = os.path.join(site, 'download', 'beihua-kebiao-latest.apk')

@@ -16,12 +16,12 @@ class StudentLimitPolicyTest {
         assertTrue(result.usedNames.any { it.startsWith("School b") })
     }
 
-    @Test fun aFourthStudentIsRejectedAcrossAllSchools() {
+    @Test fun bindingDoesNotImposeTheRetiredThreeAccountLimit() {
         val records = listOf(record("a", "1"), record("b", "2"), record("c", "3"))
         val result = StudentLimitManager.evaluateBinding(records, "d", "Student 4", "4")
-        assertFalse(result.allowed)
+        assertTrue(result.allowed)
         assertEquals(3, result.usedCount)
-        assertTrue(result.reason.contains("所有学校合计最多 3 个"))
+        assertEquals(0, StudentLimitManager.MAX_STUDENTS)
     }
 
     @Test fun aBoundStudentCanSignInAgainAtTheLimit() {
@@ -32,17 +32,17 @@ class StudentLimitPolicyTest {
         assertEquals(3, result.usedCount)
     }
 
-    @Test fun existingOverLimitRecordsRemainUsableWithoutAdmittingNewStudents() {
+    @Test fun olderRecordsRemainUsableAndNewBindingsAreAllowed() {
         val records = (1..4).map { record("school$it", "$it") }
         assertTrue(StudentLimitManager.evaluateBinding(records, "school4", "Student 4", "4").allowed)
-        assertFalse(StudentLimitManager.evaluateBinding(records, "school5", "Student 5", "5").allowed)
+        assertTrue(StudentLimitManager.evaluateBinding(records, "school5", "Student 5", "5").allowed)
     }
 
     @Test fun identicalStudentIdsAtDifferentSchoolsUseSeparatePlaces() {
         val records = listOf(record("a", "123"), record("b", "123"), record("c", "123"))
         val result = StudentLimitManager.evaluateBinding(records, "d", "Student 123", "123")
         assertEquals(3, result.usedCount)
-        assertFalse(result.allowed)
+        assertTrue(result.allowed)
     }
 
     @Test fun duplicateStoredRecordsDoNotUseExtraPlaces() {

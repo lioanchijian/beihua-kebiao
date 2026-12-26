@@ -22,7 +22,8 @@ object AcademicStudyBridge {
     fun grade(item: AcademicGrade) = GradeItemUi(
         courseName = item.name, grade = item.score, credits = item.credits, gpa = item.gradePoint,
         courseType = item.type, year = item.term.substringBefore('-'), term = item.term.substringAfterLast('-'),
-        college = item.college, courseCode = item.code, jxbId = item.sectionId, detail = item.detail
+        college = item.college, courseCode = item.code, jxbId = item.sectionId, detail = item.detail,
+        numericScore = item.numericScore
     )
 
     fun exam(item: AcademicExam) = ExamItemUi(item.name, item.time, item.location, item.seat, item.examName, item.teacher)

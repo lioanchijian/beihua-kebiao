@@ -104,7 +104,7 @@ fun OnboardingScreen(
             OnboardingPage(
                 icon = Icons.Outlined.RocketLaunch,
                 title = "支持多类教务",
-                description = "支持多类教务系统。可自行添加学校地址；具体支持范围可在「设置 → 教务支持与限制」查看。"
+                description = "支持北京化工大学本科生和研究生教务系统；具体支持范围可在「设置 → 教务支持与限制」查看。"
             )
         )
     }

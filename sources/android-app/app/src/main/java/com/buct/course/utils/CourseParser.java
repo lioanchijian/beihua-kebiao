@@ -28,7 +28,6 @@ public class CourseParser {
             if (nameInput != null) {
                 String value = nameInput.attr("value");
                 if (value != null && !value.trim().isEmpty()) {
-                    Log.d(TAG, "Found name from input[name=xm]: " + value);
                     return value.trim();
                 }
             }
@@ -40,7 +39,6 @@ public class CourseParser {
                 if (!text.isEmpty()) {
                     // 移除"学生"后缀
                     String name = text.replaceAll("\\s*学生\\s*$", "").trim();
-                    Log.d(TAG, "Found name from h4.media-heading: " + name);
                     return name;
                 }
             }
@@ -63,7 +61,6 @@ public class CourseParser {
                         String name = text.replaceAll("\\s*同学\\s*$", "")
                                 .replaceAll("\\s*学生\\s*$", "")
                                 .trim();
-                        Log.d(TAG, "Found name from " + selector + ": " + name);
                         return name;
                     }
                 }
@@ -88,7 +85,6 @@ public class CourseParser {
             if (idInput != null) {
                 String value = idInput.attr("value");
                 if (value != null && !value.trim().isEmpty()) {
-                    Log.d(TAG, "Found ID from input[name=xh]: " + value);
                     return value.trim();
                 }
             }
@@ -107,7 +103,6 @@ public class CourseParser {
                 if (el != null) {
                     String text = el.text().trim();
                     if (!text.isEmpty()) {
-                        Log.d(TAG, "Found ID from " + selector + ": " + text);
                         return text;
                     }
                 }

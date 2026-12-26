@@ -70,7 +70,7 @@ class AcademicManualQueueDeviceTest {
 
     private fun showQueue(compact: Boolean = false) {
         val school = SchoolConfig("manual-test", "新正方测试", "school.example", "https").apply {
-            academicSystem = AcademicSystem.ZF.id
+            academicSystem = AcademicSystem.SOUTHSOFT.id
         }
         compose.setContent {
             val configuration = Configuration(LocalConfiguration.current).apply {

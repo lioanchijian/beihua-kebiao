@@ -77,6 +77,7 @@ object SessionRenewer {
     private var gatewayCallback: PasswordLoginCallback? = null
     private var pendingDone: ((LoginRecoveryOutcome) -> Unit)? = null
 
+    private var backgroundToken: SessionToken? = null
     private val timeoutTask = Runnable { cancelVerification() }
 
     private fun resetVerification() {
@@ -102,27 +103,37 @@ object SessionRenewer {
         SessionRecoveryCoordinator(
             sessions = user.sessionState,
             now = SystemClock::elapsedRealtime,
+            // 正方有时在出口变化后立即返回 901，不能把上一张网络的续期成功沿用五分钟。
+            networkHandle = { com.buct.course.login.BuctWebVpn.network().handle },
             canRestore = { user.currentSchool != null && user.canAutoRelogin() },
             install = { expected, cookie -> user.saveCookieIfCurrent(expected, cookie) },
-            login = { _, done ->
+            login = { expected, done ->
                 val school = requireNotNull(user.currentSchool)
                 val gateway = PasswordLoginGatewayFactory.create(school)
                 activeGateway = gateway
                 secondaryGateway = gateway as? SecondaryVerificationGateway
                 pendingDone = done
                 val callback = object : PasswordLoginCallback {
-                    override fun onSuccess(cookie: String) = finish(LoginRecoveryOutcome.Cookie(cookie))
+                    private fun ifCurrent(action: () -> Unit) = onMain {
+                        if (activeGateway === gateway && user.sessionState.isCurrent(expected)) action()
+                    }
 
-                    override fun onCaptchaRequired(imageBytes: ByteArray) =
-                        finish(LoginRecoveryOutcome.Failure(RecoveryFailure.VerificationRequired))
+                    override fun onPortalSession(cookies: String) = ifCurrent {
+                        runCatching { com.buct.course.login.BuctWebVpn.updateSidCookies(cookies) }
+                    }
 
-                    override fun onCaptchaInvalid() =
-                        finish(LoginRecoveryOutcome.Failure(RecoveryFailure.VerificationRequired))
+                    override fun onSuccess(cookie: String) = ifCurrent { finish(LoginRecoveryOutcome.Cookie(cookie)) }
 
-                    override fun onInvalidCredentials() =
-                        finish(LoginRecoveryOutcome.Failure(RecoveryFailure.CredentialsRejected))
+                    private fun fail(reason: RecoveryFailure) = ifCurrent { finish(LoginRecoveryOutcome.Failure(reason)) }
+                    override fun onCaptchaRequired(imageBytes: ByteArray) = fail(RecoveryFailure.VerificationRequired)
+                    override fun onCaptchaInvalid() = fail(RecoveryFailure.VerificationRequired)
+                    override fun onInvalidCredentials() = fail(RecoveryFailure.CredentialsRejected)
 
-                    override fun onSecondaryVerificationRequired(phoneMasked: String) {
+                    override fun onSecondaryVerificationRequired(phoneMasked: String) = ifCurrent {
+                        if (backgroundToken == expected) {
+                            finish(LoginRecoveryOutcome.Failure(RecoveryFailure.VerificationRequired))
+                            return@ifCurrent
+                        }
                         // 关键：不结束 recovery，保持请求挂着，等用户完成短信验证
                         mutableVerification.value = SecondaryVerificationUi(
                             active = true,
@@ -134,7 +145,7 @@ object SessionRenewer {
                         secondaryGateway?.prepareSecondarySmsCaptcha(this)
                     }
 
-                    override fun onSecondaryCaptchaRequired(imageBytes: ByteArray) {
+                    override fun onSecondaryCaptchaRequired(imageBytes: ByteArray) = ifCurrent {
                         mutableVerification.value = mutableVerification.value.copy(
                             active = true,
                             captcha = imageBytes,
@@ -143,7 +154,7 @@ object SessionRenewer {
                         )
                     }
 
-                    override fun onSecondaryCaptchaInvalid() {
+                    override fun onSecondaryCaptchaInvalid() = ifCurrent {
                         mutableVerification.value = mutableVerification.value.copy(
                             sending = false,
                             captcha = null,
@@ -152,7 +163,7 @@ object SessionRenewer {
                         secondaryGateway?.prepareSecondarySmsCaptcha(this)
                     }
 
-                    override fun onSecondarySmsSent(expireSeconds: Int) {
+                    override fun onSecondarySmsSent(expireSeconds: Int) = ifCurrent {
                         val expire = (expireSeconds.coerceAtLeast(30)).toLong() * 1000L
                         mutableVerification.value = mutableVerification.value.copy(
                             active = true,
@@ -166,7 +177,7 @@ object SessionRenewer {
                         handler.postDelayed(timeoutTask, VERIFICATION_TIMEOUT_MS)
                     }
 
-                    override fun onSecondarySmsInvalid(message: String) {
+                    override fun onSecondarySmsInvalid(message: String) = ifCurrent {
                         mutableVerification.value = mutableVerification.value.copy(
                             sending = false,
                             submitting = false,
@@ -174,7 +185,7 @@ object SessionRenewer {
                         )
                     }
 
-                    override fun onError(message: String) {
+                    override fun onError(message: String) = ifCurrent {
                         if (mutableVerification.value.active) {
                             // 验证过程中的报错留在弹窗里，不要顺手把尚未过期的 cookie 作废
                             mutableVerification.value = mutableVerification.value.copy(
@@ -188,11 +199,17 @@ object SessionRenewer {
                     }
                 }
                 gatewayCallback = callback
-                gateway.login(school, user.username, user.accountPassword, callback)
                 val cancel: () -> Unit = {
-                    val active = activeGateway
-                    resetVerification()
-                    runCatching { active?.clearSensitiveState() }
+                    if (activeGateway === gateway) {
+                        resetVerification()
+                        runCatching { gateway.clearSensitiveState() }
+                    }
+                }
+                try {
+                    gateway.login(school, user.username, user.accountPassword, callback)
+                } catch (e: Exception) {
+                    cancel()
+                    throw e
                 }
                 cancel
             }
@@ -200,6 +217,10 @@ object SessionRenewer {
     }
 
     val state get() = coordinator.state
+
+    fun loginSucceeded(token: SessionToken) = coordinator.loginSucceeded(token)
+
+    fun recentlyRenewed(token: SessionToken, windowMs: Long) = coordinator.recentlyRenewed(token, windowMs)
 
     @JvmStatic fun canRenew(): Boolean =
         UserManager.getInstance().currentSchool?.academicSystem != "southsoft" &&
@@ -210,13 +231,19 @@ object SessionRenewer {
     fun request(
         expected: SessionToken,
         manual: Boolean = false,
+        background: Boolean = false,
         onDone: (SessionRecoveryResult) -> Unit = {}
     ) = onMain {
         if (UserManager.getInstance().currentSchool?.academicSystem == "southsoft") {
             onDone(SessionRecoveryResult.NeedsLogin(RecoveryFailure.VerificationRequired))
             return@onMain
         }
-        coordinator.request(expected, manual, onDone)
+        if (!background) backgroundToken = null
+        else if (activeGateway == null) backgroundToken = expected
+        coordinator.request(expected, manual) { result ->
+            if (backgroundToken == expected) backgroundToken = null
+            onDone(result)
+        }
     }
 
     /** 验证过程中刷新图形验证码（也是首次进入二次验证时的首张图）。 */

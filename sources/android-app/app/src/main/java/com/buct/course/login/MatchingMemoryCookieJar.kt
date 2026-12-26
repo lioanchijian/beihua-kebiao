@@ -55,7 +55,10 @@ internal class MatchingMemoryCookieJar(
             val cookie = Cookie.Builder()
                 .name(name)
                 .value(value)
-                .domain(domainFor(name, setByHost))
+                .apply {
+                    if (name == "_zte_cid_") domain(domainFor(name, setByHost)) else hostOnlyDomain(setByHost)
+                }
+                .secure()
                 .path("/")
                 .expiresAt(Long.MAX_VALUE)
                 .build()

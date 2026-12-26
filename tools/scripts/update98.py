@@ -1,5 +1,5 @@
 import json,io,html
-base=r'D:\lwh\site'
+base=r'<项目目录>\site'
 rp=base+r'\assets\changelog.json'
 items=json.load(open(rp,encoding='utf-8'))
 entry={'version':'1.0.9.8','date':'2026-10-26','changes':['新增匿名使用统计，可随时关闭','仅上报随机安装 ID、版本和启动日期，不收集姓名、学号、账号或密码','设置页新增匿名使用统计开关','隐私说明同步更新']}

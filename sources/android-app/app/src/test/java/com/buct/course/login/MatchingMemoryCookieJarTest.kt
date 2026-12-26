@@ -89,6 +89,20 @@ class MatchingMemoryCookieJarTest {
         )
     }
 
+    @Test fun sidSessionSurvivesPortalRedirectAndOnlyReachesItsHttpsHost() {
+        val jar = MatchingMemoryCookieJar()
+        val sid = "https://sidportal.buct.edu.cn/login".toHttpUrl()
+        val portal = "https://portal.buct.edu.cn/cas/login".toHttpUrl()
+        jar.saveFromResponse(portal, listOf(Cookie.parse(portal, "_zte_cid_=sample; Domain=.buct.edu.cn; Path=/; Secure")!!))
+        jar.seed("SOURCEID_TGC=old; SESSION=abc", sid.host)
+        jar.seed("SOURCEID_TGC=fresh==", sid.host)
+        assertEquals("fresh==", jar.loadForRequest(sid).single { it.name == "SOURCEID_TGC" }.value)
+        assertEquals(setOf("_zte_cid_", "SESSION", "SOURCEID_TGC"), jar.loadForRequest(sid).map { it.name }.toSet())
+        assertEquals(listOf("_zte_cid_"), jar.loadForRequest(portal).map { it.name })
+        assertEquals(emptyList<Cookie>(), jar.loadForRequest("http://sidportal.buct.edu.cn/login".toHttpUrl()))
+        assertEquals(listOf("_zte_cid_"), jar.loadForRequest("https://cwcx.buct.edu.cn/".toHttpUrl()).map { it.name })
+    }
+
     private fun sessionCookie(value: String, expiresAt: Long? = null): Cookie {
         val builder = Cookie.Builder()
             .name("JSESSIONID")

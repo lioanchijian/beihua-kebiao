@@ -7,64 +7,22 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 object AcademicGatewayFactory {
     private val sessions = AcademicSessionStore()
 
-    /** True when the school opts into the adapter flow, including auto-detection. */
-    fun supports(school: SchoolConfig): Boolean {
-        return school.academicSystem != AcademicSystem.LEGACY_ZF.id
-    }
+    // 本科使用 CourseApiClient，只有北化研究生进入 GMIS 适配器。
+    fun supports(school: SchoolConfig): Boolean = school.id == "buct_yjs" &&
+        school.academicSystem == AcademicSystem.SOUTHSOFT.id && school.domain == "gmis.buct.edu.cn"
 
-    /** Auto-detection opts into this flow but cannot create an adapter yet. */
-    fun hasSelectedAdapter(school: SchoolConfig): Boolean = when (AcademicSystem.fromId(school.academicSystem)) {
-        AcademicSystem.ZF, AcademicSystem.ZF_OLD, AcademicSystem.QZ, AcademicSystem.QZ_OLD,
-        AcademicSystem.SOUTHSOFT -> true
-        else -> false
-    }
-
-    suspend fun detect(school: SchoolConfig, accountStorageKey: String): AcademicSystem? {
-        val originalPath = school.basePath
-        val normalized = AcademicAddress.parse(school.fullBasePath)?.basePath ?: originalPath
-        for (root in listOf(normalized, "", "/jsxsd", "/jwglxt").distinct()) {
-            val probe = SchoolConfig.fromJson(school.toJson()).apply { basePath = root }
-            val session = sessions.session(school.id, accountStorageKey + "_detect", probe.fullBasePath)
-            val transport = AcademicHttpTransport(probe, session)
-            val candidates = listOf("", "framework/xsMainV.htmlx", "xk/LoginToXk", "xtgl/login_slogin.html", "default2.aspx")
-            for (candidate in candidates) {
-                val response = try { transport.get(transport.appUrl(candidate)) }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: AcademicException) { continue }
-                if (response.code !in 200..299) continue
-                val detected = SystemDetector.classify(response.text) ?: continue
-                school.basePath = root
-                school.academicSystem = detected.id
-                school.detectionSource = "automatic"
-                if (!school.allowedAcademicHosts.contains(school.domain)) school.allowedAcademicHosts.add(school.domain)
-                session.invalidate()
-                return detected
-            }
-        }
-        return null
-    }
+    fun hasSelectedAdapter(school: SchoolConfig): Boolean = supports(school)
 
     fun create(school: SchoolConfig, accountStorageKey: String): AcademicProtocolAdapter {
-        val system = school.academicType()
-        require(system != AcademicSystem.LEGACY_ZF && system != AcademicSystem.AUTO) { "School has no selected academic adapter" }
-        val session = sessions.session(school.id, accountStorageKey, school.getFullBasePath())
-        val transport = AcademicHttpTransport(school, session)
-        return when (system) {
-            AcademicSystem.ZF -> ZfAcademicAdapter(school, session, transport)
-            AcademicSystem.ZF_OLD -> ZfOldAcademicAdapter(school, session, transport)
-            AcademicSystem.QZ -> QzAcademicAdapter(school, session, transport)
-            AcademicSystem.QZ_OLD -> QzOldAcademicAdapter(school, session, transport)
-            AcademicSystem.SOUTHSOFT -> SouthsoftAcademicAdapter(school, session, transport)
-            AcademicSystem.LEGACY_ZF, AcademicSystem.AUTO -> error("Academic adapter is not selected")
-        }
+        require(supports(school))
+        val session = sessions.session(school.id, accountStorageKey, school.fullBasePath)
+        return SouthsoftAcademicAdapter(school, session, AcademicHttpTransport(school, session))
     }
 
     fun createStudy(school: SchoolConfig, accountStorageKey: String): AcademicStudyAdapter {
-        require(school.academicType() !in setOf(AcademicSystem.AUTO, AcademicSystem.LEGACY_ZF))
+        require(supports(school))
         val session = sessions.session(school.id, accountStorageKey, school.fullBasePath)
-        val transport = AcademicHttpTransport(school, session)
-        return if (school.academicType() == AcademicSystem.SOUTHSOFT)
-            SouthsoftStudyReader(school, session, transport)
-        else AcademicStudyReader(school, session, transport)
+        return SouthsoftStudyReader(school, session, AcademicHttpTransport(school, session))
     }
 
     fun invalidate(school: SchoolConfig, accountStorageKey: String) {
@@ -92,23 +50,7 @@ object AcademicGatewayFactory {
         (school.id + "::" + username.trim()).replace(Regex("[^A-Za-z0-9_.-]"), "_")
 
     fun loginUrl(school: SchoolConfig): String {
-        val path = when (AcademicSystem.fromId(school.academicSystem)) {
-            AcademicSystem.ZF -> "xtgl/login_slogin.html"
-            AcademicSystem.ZF_OLD -> "default2.aspx"
-            // Protected framework pages can return an AJAX "not logged in" JSON
-            // response to WebView's X-Requested-With header. The root is public.
-            AcademicSystem.QZ, AcademicSystem.QZ_OLD -> ""
-            AcademicSystem.SOUTHSOFT -> "home/stulogin"
-            else -> ""
-        }
-        return school.fullBasePath.trimEnd('/') + "/" + path
-    }
-
-    fun detectAndApply(school: SchoolConfig, html: String): AcademicSystem? {
-        val detected = SystemDetector.classify(html) ?: return null
-        school.academicSystem = detected.id
-        school.detectionSource = "automatic"
-        if (!school.allowedAcademicHosts.contains(school.domain)) school.allowedAcademicHosts.add(school.domain)
-        return detected
+        require(supports(school))
+        return school.fullBasePath.trimEnd('/') + "/home/stulogin"
     }
 }

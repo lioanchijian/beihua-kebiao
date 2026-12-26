@@ -1,6 +1,6 @@
 ﻿from PIL import Image, ImageFilter
 import os
-src=r'D:\lwh\shot_aftercancel.png'; out=r'D:\lwh\site\assets\screenshots\widget.jpg'
+src=r'<截图路径>'; out=r'<站点目录>/assets/screenshots/widget.jpg'
 im=Image.open(src).convert('RGB')
 boxes=[(350,445,720,550),(70,180,285,415),(310,180,525,415),(550,180,790,415)]
 for (x1,y1,x2,y2) in boxes:

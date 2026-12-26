@@ -2,6 +2,11 @@ package com.buct.course.ui.screen
 
 import com.buct.course.ui.theme.moduleEntrance
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +32,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.outlined.AssignmentInd
 import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ContentPasteSearch
 import androidx.compose.material.icons.outlined.Dashboard
@@ -102,6 +108,8 @@ fun SettingsScreen(
     isRefreshingCookie: Boolean = false,
     academicSystemName: String = "",
     onAcademicSupport: () -> Unit = {},
+    gradeAlertsEnabled: Boolean = false,
+    onGradeAlertsChange: (Boolean) -> Unit = {},
     onlineSyncEnabled: Boolean = true,
     onOnlineSyncChange: (Boolean) -> Unit = {},
     analyticsEnabled: Boolean = true,
@@ -110,7 +118,8 @@ fun SettingsScreen(
     onFeedbackClick: () -> Unit = {},
     widgetCount: Int = 0,
     onWidgetManage: () -> Unit = {},
-    onFriendsClick: () -> Unit = {}
+    onFriendsClick: () -> Unit = {},
+    onAnnouncementsClick: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     // 折叠进度随滚动偏移连续变化（约 96px 行程），全程跟手
@@ -155,23 +164,7 @@ fun SettingsScreen(
             )
 
             InsetGroupedSection(Modifier.moduleEntrance(1), header = "数据与同步") {
-                InsetGroupedRow(
-                    icon = Icons.Outlined.SystemUpdate,
-                    iconTint = if (onlineSyncEnabled) Color(0xFF34C759) else Color(0xFF8E8E93),
-                    title = "在线同步",
-                    subtitle = if (onlineSyncEnabled) {
-                        "已开启：进入课表/成绩页自动拉取最新数据，官方课程将覆盖本地旧数据（自定义课程保留）"
-                    } else {
-                        "已关闭：仅使用本地数据，避免教务账号被顶号；抢课等在线功能需先开启"
-                    },
-                    showDivider = false,
-                    trailing = {
-                        LiquidSwitch(
-                            checked = onlineSyncEnabled,
-                            onCheckedChange = onOnlineSyncChange
-                        )
-                    }
-                )
+                SyncSettingsRows(onlineSyncEnabled, onOnlineSyncChange, gradeAlertsEnabled, onGradeAlertsChange)
             }
 
             InsetGroupedSection(Modifier.moduleEntrance(2), header = "账号与教务") {
@@ -310,6 +303,13 @@ fun SettingsScreen(
                             )
                         }
                     }
+                )
+                SettingsRow(
+                    icon = Icons.Outlined.Campaign,
+                    iconTint = Color(0xFFFF9F0A),
+                    title = "公告历史",
+                    subtitle = "查看历史公告",
+                    onClick = onAnnouncementsClick
                 )
                 SettingsRow(
                     icon = Icons.Outlined.Home,
@@ -502,5 +502,41 @@ private fun SettingsRow(
                 modifier = Modifier.size(18.dp)
             )
         }
+    )
+}
+
+/** 整行只有一个开关语义，文字、轨道和滑块都触发同一回调。权限拒绝后始终以实际状态为准。 */
+@Composable
+internal fun SyncSettingsRows(
+    online: Boolean,
+    changeOnline: (Boolean) -> Unit,
+    alerts: Boolean,
+    changeAlerts: (Boolean) -> Unit
+) {
+    @Composable fun indicator(checked: Boolean) {
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF28AD58), checkedThumbColor = Color.White)
+        )
+    }
+    InsetGroupedRow(
+        modifier = Modifier.testTag("sync-setting").toggleable(online, role = Role.Switch, onValueChange = changeOnline),
+        icon = Icons.Outlined.SystemUpdate,
+        iconTint = if (online) Color(0xFF34C759) else Color(0xFF8E8E93),
+        title = "在线同步",
+        subtitle = if (online) "打开课表和成绩时自动更新，保留自定义课程"
+            else "仅使用本地数据，开启后可同步教务数据",
+        trailing = { indicator(online) }
+    )
+    InsetGroupedRow(
+        modifier = Modifier.testTag("alerts-setting").toggleable(alerts, role = Role.Switch, onValueChange = changeAlerts),
+        icon = Icons.Outlined.Assignment,
+        iconTint = Color(0xFF3976E6),
+        title = "新成绩提醒",
+        subtitle = if (!online) "在线同步关闭时暂停检查"
+            else "首次同步不提醒，之后约每 30 分钟检查一次。点击通知查看成绩",
+        showDivider = false,
+        trailing = { indicator(alerts) }
     )
 }

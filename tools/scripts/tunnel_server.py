@@ -1,5 +1,5 @@
 ﻿import http.server, os
-ROOT = r"D:\lwh\tunnelroot"
+ROOT = r"<项目目录>\tunnelroot"
 REPORTS = os.path.join(ROOT, "reports")
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):

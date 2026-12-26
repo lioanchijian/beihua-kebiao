@@ -65,6 +65,9 @@ object ToolboxPreviewRefresher {
         onStart: (String) -> Unit = {},
         onResult: (String, ToolboxPreview?) -> Unit = { _, _ -> }
     ): List<ModuleResult> = supervisorScope {
+        val token = user.sessionState.token
+        fun current() = user.sessionState.isCurrent(token) && com.buct.course.manager.SyncSettings.enabled(context)
+        if (!current()) return@supervisorScope emptyList()
         val accountKey = user.currentAccountKey.ifBlank { user.currentAccountStorageKey }
         val ids = if (moduleIds != null) {
             moduleIds.toList()
@@ -89,7 +92,7 @@ object ToolboxPreviewRefresher {
                 } catch (_: Throwable) {
                     null
                 }
-                if (preview != null) {
+                if (preview != null && current()) {
                     ToolboxPreviewStore.put(
                         context = context,
                         accountKey = accountKey,
@@ -98,8 +101,8 @@ object ToolboxPreviewRefresher {
                         secondary = preview.secondary
                     )
                 }
-                withContext(Dispatchers.Main.immediate) { onResult(spec.id, preview) }
-                ModuleResult(spec.id, preview != null)
+                withContext(Dispatchers.Main.immediate) { onResult(spec.id, preview.takeIf { current() }) }
+                ModuleResult(spec.id, preview != null && current())
             }
         }.awaitAll()
     }
@@ -151,8 +154,9 @@ object ToolboxPreviewRefresher {
     private suspend fun refreshCampusNet(context: Context, user: UserManager): ToolboxPreview {
         val status = CampusNetRepository(context).refresh().getOrThrow()
         return ToolboxPreview(
-            primary = if (status.online) "在线" else "未在线",
-            secondary = "累计 ${CampusNetParser.formatTraffic(status.monthBytes)}"
+            primary = if (status.selfService) "账号用量" else "本机在线",
+            secondary = if (status.selfService) status.trafficText.ifBlank { "已核验" }
+                else "累计 ${CampusNetParser.formatTraffic(status.monthBytes)}"
         )
     }
 
@@ -197,27 +201,9 @@ object ToolboxPreviewRefresher {
     private suspend fun refreshFinance(context: Context, user: UserManager): ToolboxPreview {
         val userId = user.studentId.ifBlank { user.username }
         if (userId.isBlank()) throw IOException("当前账号没有学号")
-        val jw = JwNoticeClient()
-        val fresh = withToolboxSso(
-            context = context,
-            username = userId,
-            password = user.accountPassword,
-            importCookies = jw::importSidPortalCookies,
-            authenticateWithSso = jw::authenticateWithSso,
-            loginWithSidCredentials = jw::loginWithSidCredentials,
-            exportCookies = jw::exportSidPortalCookieHeader
-        ) {
-            val cookies = SidSessionVault.current(context)?.readCookies().orEmpty()
-            if (cookies.isBlank()) throw IOException("未建立统一认证会话")
-            FinanceClient.loginWithCookieHeader(cookies, userId)
-            val student = FinanceClient.fetchStudent()
-            val income = FinanceClient.fetchIncome(userId, page = 1, limit = 80)
-            val cost = FinanceClient.fetchCost(userId, page = 1, limit = 80)
-            FinanceCache.save(context, userId, student, income, cost)
-            Triple(student, income, cost)
-        }
-        val owe = fresh.third.sumOf { it.oweYuan }
-        val should = fresh.third.sumOf { it.shouldYuan }
+        val fresh = FinanceClient.refresh(context, userId)
+        val owe = fresh.cost.sumOf { it.oweYuan }
+        val should = fresh.cost.sumOf { it.shouldYuan }
         return ToolboxPreview(
             primary = "¥${toolboxMoney(owe)}",
             secondary = "欠缴 · 应缴 ¥${toolboxMoney(should)}"
@@ -226,15 +212,7 @@ object ToolboxPreviewRefresher {
 
     private suspend fun refreshJwNotice(context: Context, user: UserManager): ToolboxPreview {
         val client = JwNoticeClient()
-        val snapshot = withToolboxSso(
-            context = context,
-            username = user.studentId.ifBlank { user.username },
-            password = user.accountPassword,
-            importCookies = client::importSidPortalCookies,
-            authenticateWithSso = client::authenticateWithSso,
-            loginWithSidCredentials = client::loginWithSidCredentials,
-            exportCookies = client::exportSidPortalCookieHeader
-        ) {
+        val snapshot = withJwSession(context, user, client) {
             client.fetchFullSnapshot()
         }
         return ToolboxPreview(

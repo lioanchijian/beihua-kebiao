@@ -5,21 +5,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PasswordLoginGatewayFactoryTest {
-    @Test
-    fun createsTyustSsoGatewayOnlyForTyust() {
-        val tyust = SchoolConfig("tyust", "TYUST", "newjwc.tyust.edu.cn", "https")
-        val other = SchoolConfig("other", "Other", "jw.example.edu.cn", "https")
-
-        assertTrue(PasswordLoginGatewayFactory.create(tyust) is TyustSsoLoginManager)
-        assertTrue(PasswordLoginGatewayFactory.create(other) is PasswordLoginManager)
-    }
-
-    @Test
-    fun createsZjutSsoGatewayOnlyForZjut() {
-        val zjut = SchoolConfig("zjut", "浙江工业大学", "www.gdjw.zjut.edu.cn", "http")
-        val other = SchoolConfig("other", "Other", "jw.example.edu.cn", "https")
-
-        assertTrue(PasswordLoginGatewayFactory.create(zjut) is ZjutSsoLoginManager)
-        assertTrue(PasswordLoginGatewayFactory.create(other) is PasswordLoginManager)
+    @Test fun routesOnlyTheTwoBuctSystems() {
+        val ug = SchoolConfig("buct", "本科", "jwglxt.buct.edu.cn", "https")
+        val grad = SchoolConfig("buct_yjs", "研究生", "gmis.buct.edu.cn", "https").apply {
+            academicSystem = "southsoft"
+        }
+        assertTrue(PasswordLoginGatewayFactory.create(ug) is BuctSsoLoginManager)
+        assertTrue(PasswordLoginGatewayFactory.create(grad) is com.buct.course.academic.AcademicPasswordLoginGateway)
+        assertTrue(runCatching { PasswordLoginGatewayFactory.create(
+            SchoolConfig("other", "Other", "jw.example.edu.cn", "https")) }.isFailure)
     }
 }

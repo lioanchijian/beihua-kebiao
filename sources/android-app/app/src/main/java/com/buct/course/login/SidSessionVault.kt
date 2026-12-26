@@ -29,7 +29,7 @@ class SidSessionVault private constructor(
 
     fun saveVpnTicket(ticket: String) {
         val trimmed = ticket.trim()
-        if (trimmed.isBlank()) return
+        if (trimmed.isBlank()) { store.deleteNow(KEY_VPN_TICKET); return }
         store.writeNow(KEY_VPN_TICKET, trimmed.toByteArray(Charsets.UTF_8))
     }
 

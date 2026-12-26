@@ -1,5 +1,5 @@
 ﻿import json,io,html
-base=r'D:\lwh\site'; ip=base+r'\index.html'; s=io.open(ip,encoding='utf-8').read()
+base=r'<项目目录>\site'; ip=base+r'\index.html'; s=io.open(ip,encoding='utf-8').read()
 s=s.replace('1.0.9.8 (97)','1.0.9.8 (98)')
 items=json.load(open(base+r'\assets\changelog.json',encoding='utf-8'))
 parts=[]

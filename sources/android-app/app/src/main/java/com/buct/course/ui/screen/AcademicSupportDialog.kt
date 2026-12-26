@@ -18,7 +18,7 @@ import com.buct.course.ui.system.SystemPrimaryButton
 @Composable
 fun AcademicSupportDialog(currentSystem: String?, onDismiss: () -> Unit) {
     val currentSupport = AcademicCapabilities.support(currentSystem)
-    SystemDialog(onDismissRequest = onDismiss, title = { Text(currentSupport?.let { it.name + "支持与限制" } ?: "四类教务支持与限制") },
+    SystemDialog(onDismissRequest = onDismiss, title = { Text(currentSupport?.let { it.name + "支持与限制" } ?: "北化教务支持与限制") },
         confirmButton = { SystemPrimaryButton(text = "关闭", onClick = onDismiss, modifier = Modifier.fillMaxWidth()) }) {
         Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text("${AcademicCapabilities.SUPPORTED_SYSTEMS}。选课、退课、批量选课、目标监控、队列和定时任务共用应用入口；课表、成绩、考试及导出按学校实际返回的数据展示。",
@@ -37,10 +37,6 @@ fun AcademicSupportDialog(currentSystem: String?, onDismiss: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall)
             Text("容量、成绩分项和历史学期以学校公布内容为准。定制页面尚未适配与学校未开放权限会分别提示。",
                 style = MaterialTheme.typography.bodySmall)
-            if (currentSupport == null || currentSupport.system == AcademicSystem.ZF_OLD) {
-                Text("旧正方没有历年汇总入口时，逐学期查询学校开放的成绩；未能完整读取时会提示错误。",
-                    style = MaterialTheme.typography.bodySmall)
-            }
         }
     }
 }

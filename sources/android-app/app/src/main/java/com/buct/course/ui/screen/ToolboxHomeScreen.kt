@@ -164,7 +164,7 @@ fun ToolboxHomeScreen(onOpen: (String) -> Unit) {
     // 第二课堂当前学期往往还没出分，旧摘要可能停在“—”。
     // 进入工具箱时静默补一次上学期成绩，用户不用点进模块也能看到。
     LaunchedEffect(accountKey) {
-        if (!scsAutoTried) {
+        if (!scsAutoTried && com.buct.course.manager.SyncSettings.enabled(context)) {
             scsAutoTried = true
             val scsPreview = snapshot.previews["scs"]
             if (scsPreview == null || scsPreview.primary.isBlank() || scsPreview.primary == "—") {
@@ -233,7 +233,8 @@ fun ToolboxHomeScreen(onOpen: (String) -> Unit) {
                 items(modules, key = { it.id }) { module ->
                     ToolboxModuleCard(
                         module = module,
-                        preview = snapshot.previews[module.id],
+                        // 课程数量已在上方按周展示，不在抢课入口重复显示成待办数。
+                        preview = snapshot.previews[module.id].takeUnless { module.id == ToolboxModules.COURSES },
                         refreshing = module.id in refreshingModules,
                         onClick = { onOpen(module.id) }
                     )
@@ -288,14 +289,12 @@ private fun loadToolboxSnapshot(context: Context, user: UserManager): ToolboxSna
     // 课程：直接读当前学期课表缓存，并按当前教学周过滤。
     var courseWeekCount: Int? = null
     var courseWeek: Int? = null
-    var courseTotal = 0
     runCatching {
         val preferences = context.getSharedPreferences("schedule_cache", Context.MODE_PRIVATE)
         val cache = ScheduleCacheStore(context, preferences)
         val school = user.currentSchool?.id.orEmpty()
         if (school.isNotBlank()) {
             val courses = cache.currentCourses(user.currentAccountStorageKey, school)
-            courseTotal = courses.size
             if (courses.isNotEmpty()) {
                 val term = cache.currentTerm(user.currentAccountStorageKey, school)
                 val timeBase = ScheduleReminderScheduler.get(context)
@@ -307,11 +306,6 @@ private fun loadToolboxSnapshot(context: Context, user: UserManager): ToolboxSna
                 } else {
                     courses.count { ScheduleWeeks.parse(it.weeks).visibleIn(week) }
                 }
-                previews[ToolboxModules.COURSES] = ToolboxPreview(
-                    primary = "$courseWeekCount 门",
-                    secondary = if (week == null) "当前学期 · 共 $courseTotal 门" else "本周 · 第 $week 周",
-                    updatedAt = now
-                )
             }
         }
     }
@@ -337,8 +331,9 @@ private fun loadToolboxSnapshot(context: Context, user: UserManager): ToolboxSna
     runCatching {
         val status = CampusNetRepository(context).cached() ?: return@runCatching
         previews[ToolboxModules.CAMPUS_NET] = ToolboxPreview(
-            primary = if (status.online) "在线" else "未在线",
-            secondary = "累计 ${formatTraffic(status.monthBytes)}",
+            primary = "上次查询",
+            secondary = if (status.selfService) status.trafficText.ifBlank { "已核验" }
+                else "累计 ${formatTraffic(status.monthBytes)}",
             updatedAt = status.capturedAtMillis
         )
     }

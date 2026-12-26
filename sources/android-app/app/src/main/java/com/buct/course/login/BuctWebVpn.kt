@@ -20,7 +20,6 @@ import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -37,7 +36,7 @@ class BuctWebVpnAuthRequiredException(
 /**
  * 北化 WebVPN（w.buct.edu.cn，Wengine 网关）URL 编解码、按需认证与降级状态管理。
  *
- * 仅用于仅限校内/VPN 访问的业务域（scs / eapi / ecard / gmis）：
+ * 用于仅限校内/VPN 访问的业务域（财务、第二课堂、校园卡、门户、GMIS 等）。
  * - 直连失败（连接/超时/DNS/路由不可达）后，自动通过统一身份认证（sidportal）换取
  *   wengine_vpn_ticketw_buct_edu_cn 并改写请求走 https://w.buct.edu.cn/{scheme}/{hexHost}/...；
  * - 不直接依赖上层 store/sync/ui 或 data.session，由 Application 注入 sidportal 读写回调。
@@ -47,19 +46,18 @@ object BuctWebVpn {
     const val VPN_BASE = "https://w.buct.edu.cn"
     const val VPN_COOKIE_NAME = "wengine_vpn_ticketw_buct_edu_cn"
     const val HEADER_VIA_WEBVPN = "X-Buct-Via-WebVpn"
-    internal const val HEADER_VPN_TICKET_INTERNAL = "X-Buct-Vpn-Ticket"
 
     private const val SID_PORTAL_HOST = "sidportal.buct.edu.cn"
     private const val SID_PORTAL_BASE = "https://sidportal.buct.edu.cn"
     private const val CRYPT_KEY = "wrdvpnisthebest!"
     private const val CRYPT_IV = "wrdvpnisthebest!"
 
-    private const val PREFER_VPN_TTL_MS = 300_000L
     private const val TICKET_SOFT_TTL_MS = 1_800_000L
     private const val RELOGIN_FAILURE_COOLDOWN_MS = 30_000L
     const val SID_PORTAL_UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/139.0.0.0 Mobile Safari/537.36"
 
+    // tree 的在线状态以出口 IP 认人。任何经 WebVPN 的结果都不能用于查询本机。
     val CAMPUS_ONLY_HOSTS: Set<String> = setOf(
         "scs.buct.edu.cn",
         "eapi.buct.edu.cn",
@@ -67,7 +65,6 @@ object BuctWebVpn {
         "gmis.buct.edu.cn",
         "i.buct.edu.cn",
         "mnews.buct.edu.cn",
-        "tree.buct.edu.cn",
         "cwmh.buct.edu.cn",
         "cwcx.buct.edu.cn"
     )
@@ -94,7 +91,6 @@ object BuctWebVpn {
 
     @Volatile
     private var cachedTicket: String = ""
-    @Volatile private var lastForcedRefreshAtMs: Long = 0L
 
     @Volatile
     private var ticketFetchedAtMs: Long = 0L
@@ -110,15 +106,8 @@ object BuctWebVpn {
     @Volatile
     private var refreshCookie: String = ""
 
-    /** 财务登录链期间锁定票据，避免 cwmh 响应里的轮换票把已激活会话顶掉。 */
-    @Volatile
-    private var ticketRotationLocked: Boolean = false
-
-    fun lockTicketRotation(locked: Boolean) {
-        ticketRotationLocked = locked
-    }
-
-    private val preferVpnUntilByHost = ConcurrentHashMap<String, Long>()
+    private val routes = CampusRoutes(SystemClock::elapsedRealtime)
+    private var networkInfo: () -> CampusRoutes.Network = { CampusRoutes.Network() }
 
     @Volatile
     private var lastReloginFailureMs: Long = 0L
@@ -147,17 +136,33 @@ object BuctWebVpn {
         saveSidCookies: (String) -> Unit,
         readSavedCredentials: () -> Pair<String, CharArray>?,
         readVpnTicket: () -> String = { "" },
-        saveVpnTicket: (String) -> Unit = {}
+        saveVpnTicket: (String) -> Unit = {},
+        currentAccount: () -> String = { "" }
     ) {
         readSidCookiesFn = readSidCookies
         saveSidCookiesFn = saveSidCookies
         readSavedCredentialsFn = readSavedCredentials
         readVpnTicketFn = readVpnTicket
         saveVpnTicketFn = saveVpnTicket
+        accountKey = currentAccount
     }
 
-    /** 兼容旧调用：凭据与票据由 configure 注入的加密 vault 提供。 */
-    fun init(@Suppress("UNUSED_PARAMETER") context: android.content.Context) = Unit
+    /** 只读网络句柄与传输类型，不需要 SSID、定位、后台监听或额外探测请求。 */
+    fun init(context: android.content.Context) {
+        val manager = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
+        networkInfo = {
+            runCatching {
+                val network = manager?.activeNetwork
+                val caps = network?.let { manager.getNetworkCapabilities(it) }
+                CampusRoutes.Network(network?.networkHandle ?: 0,
+                    caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                        !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) &&
+                        !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI))
+            }.getOrDefault(CampusRoutes.Network())
+        }
+    }
+
+    internal fun network() = networkInfo()
 
     /** 当前统一身份认证 Cookie 快照（含 SOURCEID_TGC）。 */
     fun sidCookies(): String = readSidCookiesFn?.invoke().orEmpty()
@@ -166,16 +171,35 @@ object BuctWebVpn {
     fun lastFailure(): String = lastFailureReason
 
     /** 给业务 OkHttpClient 统一挂上 WebVPN 请求/网络拦截器。 */
-    fun wrap(client: OkHttpClient): OkHttpClient = client.newBuilder()
-        .addInterceptor(BuctWebVpnInterceptor())
-        .addInterceptor(BuctWebVpnNetworkInterceptor())
-        .build()
+    fun wrap(client: OkHttpClient): OkHttpClient {
+        if (client.interceptors.any { it is BuctWebVpnInterceptor }) return client
+        return client.newBuilder()
+            .addInterceptor(BuctWebVpnInterceptor(client.cookieJar))
+            .addNetworkInterceptor(BuctWebVpnNetworkInterceptor())
+            .build()
+    }
+
+    private var accountKey: () -> String = { "" }
+    private var ticketOwner: String? = null
+
+    internal fun owner(): String = accountKey()
+
+    private fun checkOwner() {
+        val current = owner()
+        if (ticketOwner != current) {
+            clearSession()
+            ticketOwner = current
+        }
+    }
+
+    internal fun renewRejected(ticket: String): String? = synchronized(ticketLock) {
+        checkOwner()
+        if (cachedTicket.isNotBlank() && cachedTicket != ticket) cachedTicket
+        else ensureTicket(forceRefresh = true)
+    }
 
     private fun saveSidCookiesIfAuthenticated(rawCookies: String) {
-        val trimmed = rawCookies.trim()
-        if (trimmed.isNotBlank() && trimmed.contains("SOURCEID_TGC=", ignoreCase = true)) {
-            saveSidCookiesFn?.invoke(trimmed)
-        }
+        if (ticketOwner == owner()) updateSidCookies(rawCookies)
     }
 
     fun updateSidCookies(cookieHeader: String) {
@@ -191,16 +215,18 @@ object BuctWebVpn {
         val trimmed = ticket.trim()
         if (trimmed.isEmpty() || trimmed.equals("deleteMe", ignoreCase = true)) return
         synchronized(ticketLock) {
+            checkOwner()
             cachedTicket = trimmed
             ticketFetchedAtMs = SystemClock.elapsedRealtime()
             lastReloginFailureMs = 0L
             lastReloginFailureReason = ""
             lastFailureReason = ""
+            if (ticketOwner == owner()) saveVpnTicketFn?.invoke(trimmed)
         }
-        saveVpnTicketFn?.invoke(trimmed)
     }
 
     fun hasCachedTicket(): Boolean = synchronized(ticketLock) {
+        checkOwner()
         cachedTicket.isNotBlank() || readVpnTicketFn?.invoke().orEmpty().isNotBlank()
     }
 
@@ -216,40 +242,57 @@ object BuctWebVpn {
             businessUa
         }
 
-    fun isCampusOnlyUrl(url: HttpUrl): Boolean = isCampusOnlyHost(url.host)
+    // 仅自服务网页可以经由经过认证的 WebVPN 访问，禁止把本机状态接口转至网关。
+    internal fun isNetworkSelfService(url: HttpUrl): Boolean =
+        url.host == "tree.buct.edu.cn" && url.scheme == "http" && url.port == 8800 &&
+            url.username.isBlank() && url.password.isBlank() &&
+            url.encodedPath in setOf("/", "/home", "/login", "/site/login", "/site/captcha")
 
-    fun shouldPreferVpn(host: String): Boolean {
-        val until = preferVpnUntilByHost[host.trim().lowercase(Locale.ROOT)] ?: return false
-        return SystemClock.elapsedRealtime() < until
+    fun isCampusOnlyUrl(url: HttpUrl): Boolean = isCampusOnlyHost(url.host) || isNetworkSelfService(url)
+
+    internal fun route(host: String, network: CampusRoutes.Network) = routes.route(host, network)
+
+    fun shouldPreferVpn(host: String) = isCampusOnlyHost(host) && route(host, network()) == CampusRoutes.Path.VPN
+
+    fun markDirectFailed(host: String) = routes.record(host, network(), CampusRoutes.Path.VPN)
+
+    internal fun rememberRoute(host: String, network: CampusRoutes.Network, path: CampusRoutes.Path) {
+        if (network == networkInfo()) routes.record(host, network, path)
     }
 
-    fun markDirectFailed(host: String) {
-        preferVpnUntilByHost[host.trim().lowercase(Locale.ROOT)] =
-            SystemClock.elapsedRealtime() + PREFER_VPN_TTL_MS
-    }
-
-    fun markDirectSucceeded(host: String) {
-        preferVpnUntilByHost.remove(host.trim().lowercase(Locale.ROOT))
-    }
-
-    fun clearPreferVpn(host: String? = null) {
-        if (host == null) {
-            preferVpnUntilByHost.clear()
-        } else {
-            preferVpnUntilByHost.remove(host.trim().lowercase(Locale.ROOT))
-        }
-    }
+    fun clearPreferVpn(host: String? = null) = routes.clear(host)
 
     fun clearSession() {
         synchronized(ticketLock) {
             cachedTicket = ""
             ticketFetchedAtMs = 0L
-            preferVpnUntilByHost.clear()
+            zteCid = ""
+            refreshCookie = ""
+            routes.clear()
             lastReloginFailureMs = 0L
             lastReloginFailureReason = ""
             lastFailureReason = ""
         }
     }
+
+    /** Wengine 返回业务域的 Cookie 头。不能将登录 HTML、网关票或其他账号的迟到响应种入业务域。 */
+    internal fun gatewayCookies(text: String, expectedOwner: String): Map<String, String> {
+        if (expectedOwner != owner() || text.isBlank() || text.trimStart().startsWith("<")) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        for (part in text.trim().split(';')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val name = part.substring(0, eq).trim()
+            val value = part.substring(eq + 1).trim()
+            if (!cookieName.matches(name) || value.isEmpty() || value.any { it.code !in 32..126 }) continue
+            if (name.lowercase(Locale.ROOT) in gatewayOnlyCookies) continue
+            result.putIfAbsent(name, value)
+        }
+        return result
+    }
+
+    private val cookieName = Regex("""[a-zA-Z0-9!#$%&'*+.^_`|~-]+""")
+    internal val gatewayOnlyCookies = setOf(VPN_COOKIE_NAME, "_zte_cid_", "refresh")
 
     /**
      * Wengine 网关会把业务系统的 Cookie 存在网关侧，通过 `/wengine-vpn/cookie` 下发。
@@ -257,8 +300,10 @@ object BuctWebVpn {
      * caslogin 成功后紧接着访问 Newindex 又会被踢回登录页。
      */
     fun fetchGatewayCookies(host: String, path: String): Map<String, String> {
+        if (!isCampusOnlyHost(host)) return emptyMap()
+        val expectedOwner = owner()
         val ticket = ensureTicket(forceRefresh = false)?.trim().orEmpty()
-        if (ticket.isBlank()) return emptyMap()
+        if (ticket.isBlank() || expectedOwner != owner()) return emptyMap()
         val url = "$VPN_BASE/wengine-vpn/cookie".toHttpUrl().newBuilder()
             .addQueryParameter("method", "get")
             .addQueryParameter("host", host.trim().lowercase(Locale.ROOT))
@@ -275,247 +320,30 @@ object BuctWebVpn {
             .build()
         return runCatching {
             vpnHttpClient.newCall(req).execute().use { resp ->
+                if (expectedOwner != owner() || !resp.isSuccessful || isVpnLoginRedirect(resp)) return@use emptyMap()
                 // cookie API 也可能轮换网关票；不更新的话，紧接着的 Newindex 会拿旧票被踢。
-                updateTicketFromResponse(resp)
-                captureZteCid(resp.headers("Set-Cookie"))
+                updateTicketFromResponse(resp, ticket)
                 val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful || text.isBlank()) {
+                if (text.isBlank()) {
                     com.buct.course.util.DiagLog.i(
                         "WebVpn",
                         "gateway-cookie $host code=${resp.code} len=${text.length}"
                     )
                     return@use emptyMap()
                 }
-                val out = LinkedHashMap<String, String>()
-                for (part in text.split(';')) {
-                    val seg = part.trim()
-                    val eq = seg.indexOf('=')
-                    if (eq <= 0) continue
-                    val name = seg.substring(0, eq).trim()
-                    val value = seg.substring(eq + 1).trim()
-                    if (name.isNotEmpty() && value.isNotEmpty()) {
-                        out[name] = value
-                    }
-                }
-                com.buct.course.util.DiagLog.i(
-                    "WebVpn",
-                    "gateway-cookie $host names=${out.keys.joinToString(",")}"
-                )
-                out
+                gatewayCookies(text, expectedOwner)
             }
         }.getOrDefault(emptyMap())
     }
 
-    /**
-     * 仅 debug：在流量下探测“门户已登录”后 cwmh 的正确入口。
-     * 只记录状态码、Location、Set-Cookie 名和标题，不打印任何 Cookie 值。
-     */
-    /** 仅调试：另取一张票去 CAS 校验，验证 Wengine 拒票是票本身无效还是激活请求不对。 */
-    fun debugValidateFreshCasTicket() {
-        val ticket = fetchCasTicketForVpn(false) ?: run {
-            com.buct.course.util.DiagLog.i("WebVpnProbe", "validate-mint-fail ${lastFailure()}")
-            return
-        }
-        com.buct.course.util.DiagLog.i("WebVpnProbe", "validate-ticket=$ticket")
-        val service = "$VPN_BASE/login?cas_login=true"
-        val endpoints = listOf(
-            "https://sidportal.buct.edu.cn/cas/serviceValidate",
-            "https://sidportal.buct.edu.cn/serviceValidate",
-            "https://portal.buct.edu.cn/cas/serviceValidate"
-        )
-        for (endpoint in endpoints) {
-            runCatching {
-                val url = "$endpoint?service=${URLEncoder.encode(service, "UTF-8")}" +
-                    "&ticket=${URLEncoder.encode(ticket, "UTF-8")}"
-                val req = Request.Builder().url(url).header("User-Agent", SID_PORTAL_UA).get().build()
-                vpnHttpClient.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty().replace("\\s+".toRegex(), " ")
-                    com.buct.course.util.DiagLog.i(
-                        "WebVpnProbe",
-                        "validate ${endpoint.substringAfter("://")} code=${resp.code} body=${body.take(320)}"
-                    )
-                }
-            }.onFailure {
-                com.buct.course.util.DiagLog.i("WebVpnProbe", "validate $endpoint exc=${it.javaClass.simpleName}")
-            }
-        }
-    }
-
-    private fun debugProbeSidadapter(ticket: String) {
-        runCatching {
-            val service = "$VPN_BASE/login?cas_login=true"
-            val url = "$VPN_BASE/wengine-vpn/clientredirect?client_name=sidadapter" +
-                "&service=${URLEncoder.encode(service, "UTF-8")}"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", SID_PORTAL_UA)
-                .header("Referer", "$VPN_BASE/login")
-                .header("Cookie", vpnCookieHeader(null, ticket))
-                .get()
-                .build()
-            vpnHttpClient.newCall(req).execute().use { resp ->
-                com.buct.course.util.DiagLog.i(
-                    "WebVpnProbe",
-                    "sidadapter code=${resp.code} loc=${resp.header("Location").orEmpty().take(240)} " +
-                        "ck=${resp.headers("Set-Cookie").joinToString(",") { it.substringBefore('=') }}"
-                )
-            }
-            val postBody = "client_name=sidadapter&service=${URLEncoder.encode(service, "UTF-8")}"
-            val postReq = Request.Builder()
-                .url("$VPN_BASE/login")
-                .header("User-Agent", SID_PORTAL_UA)
-                .header("Referer", "$VPN_BASE/login")
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("Cookie", vpnCookieHeader(null, ticket))
-                .post(postBody.toRequestBody("application/x-www-form-urlencoded".toMediaTypeOrNull()))
-                .build()
-            vpnHttpClient.newCall(postReq).execute().use { resp ->
-                com.buct.course.util.DiagLog.i(
-                    "WebVpnProbe",
-                    "sidadapter-post code=${resp.code} loc=${resp.header("Location").orEmpty().take(240)} " +
-                        "ck=${resp.headers("Set-Cookie").joinToString(",") { it.substringBefore('=') }}"
-                )
-            }
-        }.onFailure {
-            com.buct.course.util.DiagLog.i("WebVpnProbe", "sidadapter exc=${it.javaClass.simpleName}")
-        }
-    }
-
-    fun debugProbeFinanceEntry() {        val ticket = ensureTicket(forceRefresh = true) ?: run {
-            com.buct.course.util.DiagLog.i("WebVpnProbe", "no-ticket ${lastFailure()}")
-            return
-        }
-        val base = VPN_BASE
-        fun probe(label: String, url: String, cookie: String) {
-            runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", SID_PORTAL_UA)
-                    .header("Cookie", cookie)
-                    .header("Referer", "$base/")
-                    .get()
-                    .build()
-                vpnHttpClient.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    val names = resp.headers("Set-Cookie")
-                        .map { it.substringBefore('=').trim() }
-                        .distinct()
-                    val title = Regex("<title>(.*?)</title>", RegexOption.IGNORE_CASE)
-                        .find(body)?.groupValues?.getOrNull(1).orEmpty().trim().take(60)
-                    com.buct.course.util.DiagLog.i(
-                        "WebVpnProbe",
-                        "$label code=${resp.code} loc=${resp.header("Location").orEmpty().take(180)} " +
-                            "cookies=$names len=${body.length} title=$title"
-                    )
-                }
-            }.onFailure {
-                com.buct.course.util.DiagLog.i("WebVpnProbe", "$label exc=${it.javaClass.simpleName} ${it.message}")
-            }
-        }
-        probe("portal", "$base/", "$VPN_COOKIE_NAME=$ticket")
-        val cwmhParam = "https://cwmh.buct.edu.cn/dlpt/caslogin.aspx?wrdrecordvisit=${System.currentTimeMillis()}"
-        probe(
-            "cwmh-param",
-            toVpnUrl(cwmhParam.toHttpUrl()).toString(),
-            "$VPN_COOKIE_NAME=$ticket"
-        )
-        probe(
-            "cwmh-param-show",
-            toVpnUrl(cwmhParam.toHttpUrl()).toString(),
-            "$VPN_COOKIE_NAME=$ticket; show_vpn=1; show_faq=0"
-        )
-        probe(
-            "cwmh-noparam",
-            toVpnUrl("https://cwmh.buct.edu.cn/dlpt/caslogin.aspx".toHttpUrl()).toString(),
-            "$VPN_COOKIE_NAME=$ticket"
-        )
-        // 直接验证：网关 Cookie API 取回的 cwmh Cookie + 同一张票，能否直接打开 Newindex。
-        runCatching {
-            val cwmhCookies = fetchGatewayCookies("cwmh.buct.edu.cn", "/dlpt/Newindex.aspx")
-            val ck = buildString {
-                append(VPN_COOKIE_NAME).append('=').append(ticket)
-                cwmhCookies.forEach { (k, v) -> append("; ").append(k).append('=').append(v) }
-            }
-            val req = Request.Builder()
-                .url(toVpnUrl("https://cwmh.buct.edu.cn/dlpt/Newindex.aspx".toHttpUrl()))
-                .header("User-Agent", SID_PORTAL_UA)
-                .header("Cookie", ck)
-                .get()
-                .build()
-            vpnHttpClient.newCall(req).execute().use { resp ->
-                val loc = resp.header("Location").orEmpty()
-                val names = resp.headers("Set-Cookie").map { it.substringBefore('=').trim() }.distinct()
-                com.buct.course.util.DiagLog.i(
-                    "WebVpnProbe",
-                    "cwmh-newindex-with-cookies code=${resp.code} loc=${loc.take(200)} cookies=$names " +
-                        "ckNames=${cwmhCookies.keys.joinToString(",")}"
-                )
-            }
-        }.onFailure {
-            com.buct.course.util.DiagLog.i("WebVpnProbe", "cwmh-newindex-with-cookies exc=${it.javaClass.simpleName} ${it.message}")
-        }
-        // 关键对照：sidportal 的 CAS 也经 WebVPN 换票，让出票 IP 与 cwmh 校验 IP 一致。
-        runCatching {
-            val service = "https://cwmh.buct.edu.cn/dlpt/caslogin.aspx"
-            val cas = "$SID_PORTAL_BASE/login?service=${URLEncoder.encode(service, "UTF-8")}"
-            val vpnCas = toVpnUrl(cas.toHttpUrl()).toString()
-            val sid = sidCookies().trim()
-            val cookie = mergeTicketCookie(sid, ticket)
-            val req = Request.Builder()
-                .url(vpnCas)
-                .header("User-Agent", SID_PORTAL_UA)
-                .header("Cookie", cookie)
-                .get()
-                .build()
-            vpnHttpClient.newCall(req).execute().use { resp ->
-                val loc = resp.header("Location").orEmpty()
-                val names = resp.headers("Set-Cookie").map { it.substringBefore('=').trim() }.distinct()
-                com.buct.course.util.DiagLog.i(
-                    "WebVpnProbe",
-                    "sid-cas-vpn code=${resp.code} loc=${loc.take(220)} cookies=$names"
-                )
-                val resolved = resp.request.url.resolve(loc)
-                val business = resolved?.let { fromVpnUrl(it) } ?: resolved
-                if (business != null && business.host.contains("cwmh", true)) {
-                    val vpnTicketUrl = toVpnUrl(business).toString()
-                    val req2 = Request.Builder()
-                        .url(vpnTicketUrl)
-                        .header("User-Agent", SID_PORTAL_UA)
-                        .header("Cookie", vpnCookieHeader(null, ticket))
-                        .get()
-                        .build()
-                    vpnHttpClient.newCall(req2).execute().use { r2 ->
-                        val loc2 = r2.header("Location").orEmpty()
-                        val names2 = r2.headers("Set-Cookie").map { it.substringBefore('=').trim() }.distinct()
-                        val body2 = r2.body?.string().orEmpty()
-                        com.buct.course.util.DiagLog.i(
-                            "WebVpnProbe",
-                            "sid-cas-cwmh code=${r2.code} loc=${loc2.take(220)} cookies=$names2 len=${body2.length}"
-                        )
-                    }
-                }
-            }
-        }.onFailure {
-            com.buct.course.util.DiagLog.i("WebVpnProbe", "sid-cas-vpn exc=${it.javaClass.simpleName} ${it.message}")
-        }
-    }
-
     fun isDirectNetworkFailure(error: Throwable): Boolean {
-        var cur: Throwable? = error
-        var depth = 0
-        while (cur != null && depth < 5) {
-            if (cur is ConnectException ||
-                cur is SocketTimeoutException ||
-                cur is UnknownHostException ||
-                cur is NoRouteToHostException ||
-                cur is SocketException
-            ) {
-                return true
-            }
-            cur = cur.cause
-            depth++
-        }
-        return false
+        val causes = generateSequence(error) { it.cause }.take(6).toList()
+        // 财务域在校外可能在握手时直接断开。只对传输中断改走独立校验的 HTTPS 网关。
+        if (causes.any { it is java.security.cert.CertificateException || it is javax.net.ssl.SSLPeerUnverifiedException })
+            return false
+        return causes.any { it is ConnectException || it is SocketTimeoutException || it is UnknownHostException ||
+            it is NoRouteToHostException || it is SocketException } ||
+            (error is javax.net.ssl.SSLHandshakeException && causes.any { it is java.io.EOFException })
     }
 
     fun encryptHost(host: String): String {
@@ -601,15 +429,31 @@ object BuctWebVpn {
         }.getOrNull()
     }
 
+    /** Header 和 HTML 都可能出现网关根相对链接；普通相对地址仍属于业务站点。 */
+    internal fun businessLocation(base: HttpUrl, location: String): HttpUrl? {
+        val raw = location.trim().takeIf { it.isNotEmpty() } ?: return null
+        val resolved = if (vpnPath.containsMatchIn(raw)) VPN_BASE.toHttpUrl().resolve(raw)
+            else base.resolve(raw)
+        return resolved?.let { fromVpnUrl(it) ?: it }
+    }
+
+    private val vpnPath = Regex("^/https?(?:-[0-9]+)?/")
+
     fun isVpnLoginRedirect(response: Response): Boolean {
+        if (response.request.url.host != VPN_HOST) return false
+        if (response.code == 200 && response.header("Content-Type").orEmpty().contains("html", true)) {
+            val html = runCatching { response.peekBody(32_768).string().lowercase() }.getOrDefault("")
+            return ("webvpn" in html || "wengine-vpn" in html) &&
+                ("login-page-flowkey" in html || "name=\"password\"" in html || "cas_login=true" in html && "<form" in html)
+        }
         if (response.code !in 300..399) return false
         val loc = response.header("Location")?.trim().orEmpty()
         if (loc.isEmpty()) return false
         val requestUrl = response.request.url
-        val businessViaVpn = requestUrl.host.equals(VPN_HOST, ignoreCase = true) &&
-            (requestUrl.encodedPath.startsWith("/https/") || requestUrl.encodedPath.startsWith("/http/"))
+        val businessViaVpn = fromVpnUrl(requestUrl) != null
+        if (loc.startsWith("/login?cas_login=", true) || loc.startsWith("/wengine-vpn/login", true)) return true
         // 业务系统自己返回的相对跳转（如 cwmh 的 /login）不是 WebVPN 登录页。
-        if (businessViaVpn && !loc.startsWith("http://", true) && !loc.startsWith("https://", true)) {
+        if (businessViaVpn && !vpnPath.containsMatchIn(loc) && !loc.startsWith("//") && !loc.startsWith("http://", true) && !loc.startsWith("https://", true)) {
             return false
         }
         val resolved = requestUrl.resolve(loc) ?: return false
@@ -623,7 +467,8 @@ object BuctWebVpn {
             unwrapped.encodedPath.startsWith("/login")
         ) {
             val service = unwrapped.queryParameter("service").orEmpty()
-            return service.isEmpty() || service.contains(VPN_HOST, ignoreCase = true)
+            val target = service.toHttpUrlOrNull()
+            return service.isEmpty() || (target != null && target.host == VPN_HOST && fromVpnUrl(target) == null)
         }
         return false
     }
@@ -635,7 +480,8 @@ object BuctWebVpn {
     fun isDirectCampusBlock(response: Response): Boolean {
         val code = response.code
         val contentType = response.header("Content-Type")?.lowercase(Locale.ROOT).orEmpty()
-        if (code in setOf(403, 451, 502, 503)) {
+        if (code in 300..399 && response.header("Location")?.let { response.request.url.resolve(it)?.host } == VPN_HOST) return true
+        if (code in setOf(403, 451, 502, 503, 504)) {
             if (contentType.contains("json")) {
                 val preview = runCatching { response.peekBody(2048).string().trim() }.getOrDefault("")
                 if (preview.startsWith("{")) return false
@@ -676,6 +522,8 @@ object BuctWebVpn {
 
     fun ensureTicket(forceRefresh: Boolean = false, forceFreshSid: Boolean = false): String? {
         synchronized(ticketLock) {
+            checkOwner()
+            val expectedOwner = ticketOwner
             val now = SystemClock.elapsedRealtime()
             if (!forceRefresh && cachedTicket.isNotBlank() && now - ticketFetchedAtMs < TICKET_SOFT_TTL_MS) {
                 return cachedTicket
@@ -690,6 +538,7 @@ object BuctWebVpn {
             }
             if (forceRefresh) {
                 cachedTicket = ""
+                saveVpnTicketFn?.invoke("")
                 ticketFetchedAtMs = 0L
             }
             lastFailureReason = ""
@@ -703,6 +552,7 @@ object BuctWebVpn {
                 )
                 vpnTicket = activateVpnTicket(vpnTicket, casTicket) ?: return null
                 com.buct.course.util.DiagLog.i("WebVpn", "ticket active=${vpnTicket.length}")
+                if (owner() != expectedOwner) return null
                 cachedTicket = vpnTicket
                 ticketFetchedAtMs = SystemClock.elapsedRealtime()
                 lastFailureReason = ""
@@ -741,15 +591,17 @@ object BuctWebVpn {
         }
     }
 
-    internal fun updateTicketFromResponse(response: Response) {
-        captureZteCid(response.headers("Set-Cookie"))
-        val rotated = extractCookieValue(response.headers("Set-Cookie"), VPN_COOKIE_NAME)
-        if (rotated.isNotBlank()) {
-            synchronized(ticketLock) {
+    internal fun updateTicketFromResponse(response: Response, expected: String? = null) {
+        if (response.request.url.host != VPN_HOST || !response.request.url.isHttps) return
+        synchronized(ticketLock) {
+            if (ticketOwner != owner() || expected != null && expected != cachedTicket) return
+            captureZteCid(response.headers("Set-Cookie"))
+            val rotated = extractCookieValue(response.headers("Set-Cookie"), VPN_COOKIE_NAME)
+            if (rotated.isNotBlank() && rotated != cachedTicket && !rotated.equals("deleteMe", true)) {
                 cachedTicket = rotated
                 ticketFetchedAtMs = SystemClock.elapsedRealtime()
+                saveVpnTicketFn?.invoke(rotated)
             }
-            saveVpnTicketFn?.invoke(rotated)
         }
     }
 
@@ -794,6 +646,7 @@ object BuctWebVpn {
     fun adoptBrowserSession(ticket: String, rawCookies: String) {
         if (ticket.isBlank()) return
         synchronized(ticketLock) {
+            checkOwner()
             cachedTicket = ticket
             ticketFetchedAtMs = SystemClock.elapsedRealtime()
             refreshCookie = "0"
@@ -820,7 +673,7 @@ object BuctWebVpn {
                     zteCid = value
                     com.buct.course.util.DiagLog.i(
                         "WebVpn",
-                        "zte adopt len=${value.length} pfx=${value.take(6)}"
+                        "zte adopt len=${value.length}"
                     )
                 }
                 return
@@ -867,22 +720,14 @@ object BuctWebVpn {
         val jar = MatchingMemoryCookieJar()
         val rawSidCookies = readSidCookiesFn?.invoke().orEmpty().trim()
         val keyInfo = cookieKeysSummary(rawSidCookies)
-        val seededZte = rawSidCookies.split(';').map { it.trim() }
-            .firstOrNull { it.startsWith("_zte_cid_=", true) }
-            ?.substringAfter('=').orEmpty()
-        com.buct.course.util.DiagLog.i(
-            "WebVpn",
-            "cas-seed keys=$keyInfo zteLen=${seededZte.length} pfx=${seededZte.take(6)} " +
-                "activeLen=${zteCid.length} activePfx=${zteCid.take(6)}"
-        )
-        if (rawSidCookies.isNotBlank()) {
+        if (!forceFresh && rawSidCookies.isNotBlank()) {
             jar.seed(rawSidCookies, SID_PORTAL_HOST)
         }
         val sidClient = vpnHttpClient.newBuilder().cookieJar(jar).build()
 
         var entryHtml = ""
         var probeReason = ""
-        if (rawSidCookies.isNotBlank()) {
+        if (!forceFresh && rawSidCookies.isNotBlank()) {
             val probe = followCasToVpnTicket(sidClient, casLoginUrl)
             if (probe.ticket != null) {
                 val refreshed = exportSidCookieHeader(jar)
@@ -1165,14 +1010,14 @@ object BuctWebVpn {
                 val loc = resp.header("Location").orEmpty()
                 com.buct.course.util.DiagLog.i(
                     "WebVpn",
-                    "activate#$hop HTTP ${resp.code} loc=${loc.take(220)}"
+                    "activate#$hop HTTP ${resp.code}"
                 )
                 when {
                     resp.code in 300..399 -> {
                         val next = resp.request.url.resolve(loc)
                         when {
                             next == null -> "fail"
-                            !next.host.equals(VPN_HOST, ignoreCase = true) -> "ok"
+                            !next.isHttps || next.host != VPN_HOST -> "fail"
                             next.encodedPath.startsWith("/wengine-vpn") -> {
                                 currentUrl = next.toString()
                                 "continue"
@@ -1265,9 +1110,14 @@ object BuctWebVpn {
 /**
  * 校内域 OkHttp 应用层拦截器：直连优先（3s 快速连接超时），失败后自动降级走 WebVPN（w.buct.edu.cn）。
  */
-class BuctWebVpnInterceptor : Interceptor {
+private class VpnRoute(val ticket: String, val cookie: String, val owner: String) {
+    var responseCookies: List<String> = emptyList()
+}
+
+private class BuctWebVpnInterceptor(private val jar: okhttp3.CookieJar) : Interceptor {
     companion object {
         private const val DIRECT_CONNECT_TIMEOUT_MS = 3_000
+        private const val DIRECT_PROBE_READ_MS = 4_000
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -1276,51 +1126,73 @@ class BuctWebVpnInterceptor : Interceptor {
             return chain.proceed(originalReq)
         }
         val host = originalReq.url.host
+        val owner = BuctWebVpn.owner()
+        val network = BuctWebVpn.network()
+        val gatewayOnly = BuctWebVpn.isNetworkSelfService(originalReq.url)
+        val route = if (gatewayOnly) CampusRoutes.Path.VPN else BuctWebVpn.route(host, network)
+        val replayable = originalReq.tag(NoVpnReplay::class.java) == null &&
+            originalReq.body?.let { !it.isOneShot() && !it.isDuplex() } != false
+
+        fun remember(path: CampusRoutes.Path) {
+            if (owner == BuctWebVpn.owner()) BuctWebVpn.rememberRoute(host, network, path)
+        }
+
+        fun direct(): Response {
+            val connect = chain.connectTimeoutMillis().takeIf { it > 0 } ?: DIRECT_CONNECT_TIMEOUT_MS
+            var probe = chain.withConnectTimeout(minOf(connect, DIRECT_CONNECT_TIMEOUT_MS), TimeUnit.MILLISECONDS)
+            // 部分校外网络接收 TCP 后一直不响应 TLS。只缩短首次只读探路，不影响已可用的业务请求。
+            if (route != CampusRoutes.Path.DIRECT && originalReq.method == "GET" && replayable &&
+                originalReq.url.queryParameter("ticket") == null) {
+                val read = chain.readTimeoutMillis().takeIf { it > 0 } ?: DIRECT_PROBE_READ_MS
+                probe = probe.withReadTimeout(minOf(read, DIRECT_PROBE_READ_MS), TimeUnit.MILLISECONDS)
+            }
+            return probe.proceed(originalReq)
+        }
 
         var directAttempted = false
         var directError: IOException? = null
 
-        if (!BuctWebVpn.shouldPreferVpn(host)) {
+        if (route != CampusRoutes.Path.VPN) {
             directAttempted = true
             try {
-                val resp = chain.withConnectTimeout(DIRECT_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                    .proceed(originalReq)
-                if (originalReq.body?.isOneShot() != true && BuctWebVpn.isDirectCampusBlock(resp)) {
+                val resp = direct()
+                if (replayable && BuctWebVpn.isDirectCampusBlock(resp)) {
                     resp.close()
-                    BuctWebVpn.markDirectFailed(host)
+                    remember(CampusRoutes.Path.VPN)
                 } else {
-                    BuctWebVpn.markDirectSucceeded(host)
+                    remember(CampusRoutes.Path.DIRECT)
                     return resp
                 }
             } catch (e: IOException) {
-                if (!BuctWebVpn.isDirectNetworkFailure(e)) {
+                if (!replayable || chain.call().isCanceled() || !BuctWebVpn.isDirectNetworkFailure(e)) {
                     throw e
                 }
                 directError = e
-                BuctWebVpn.markDirectFailed(host)
+                remember(CampusRoutes.Path.VPN)
             }
         }
 
+        if (owner != BuctWebVpn.owner() || chain.call().isCanceled()) throw IOException("请求已取消或账号已切换")
         val ticket = BuctWebVpn.ensureTicket(forceRefresh = false)
+        if (owner != BuctWebVpn.owner() || chain.call().isCanceled()) throw IOException("请求已取消或账号已切换")
         if (ticket.isNullOrBlank()) {
-            if (!directAttempted) {
-                BuctWebVpn.clearPreferVpn(host)
+            if (!directAttempted && !gatewayOnly) {
+                remember(CampusRoutes.Path.PROBE)
                 try {
-                    val resp = chain.withConnectTimeout(DIRECT_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                        .proceed(originalReq)
+                    val resp = direct()
                     if (BuctWebVpn.isDirectCampusBlock(resp)) {
                         resp.close()
-                        BuctWebVpn.markDirectFailed(host)
+                        remember(CampusRoutes.Path.VPN)
                         throw authRequiredException(
                             "校外访问校内系统需要通过 WebVPN，请先登录统一身份认证或切换至校园网"
                         )
                     }
-                    BuctWebVpn.markDirectSucceeded(host)
+                    remember(CampusRoutes.Path.DIRECT)
                     return resp
                 } catch (e: IOException) {
                     if (e is BuctWebVpnAuthRequiredException) throw e
                     if (BuctWebVpn.isDirectNetworkFailure(e)) {
-                        BuctWebVpn.markDirectFailed(host)
+                        remember(CampusRoutes.Path.VPN)
                         throw authRequiredException(
                             "校外访问校内系统需要通过 WebVPN，请先登录统一身份认证或切换至校园网",
                             e
@@ -1335,42 +1207,43 @@ class BuctWebVpnInterceptor : Interceptor {
             )
         }
 
-        val vpnReq = buildVpnRequest(originalReq, ticket)
+        val vpnReq = buildVpnRequest(originalReq, ticket, owner)
         val resp = try {
             chain.proceed(vpnReq)
         } catch (e: IOException) {
-            if (!directAttempted && BuctWebVpn.isDirectNetworkFailure(e)) {
-                BuctWebVpn.clearPreferVpn(host)
-                return chain.withConnectTimeout(DIRECT_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                    .proceed(originalReq)
+            if (!directAttempted && replayable && !chain.call().isCanceled() && BuctWebVpn.isDirectNetworkFailure(e)) {
+                // 留到下一次独立查询重试直连，不在一次性 CAS 回调中跨通道重放请求。
+                remember(CampusRoutes.Path.PROBE)
             }
             throw e
         }
 
         if (!BuctWebVpn.isVpnLoginRedirect(resp)) {
-            BuctWebVpn.updateTicketFromResponse(resp)
-            return normalizeVpnResponse(resp, originalReq)
+            val normalized = normalizeVpnResponse(resp, originalReq)
+            if (normalized.code in 200..399) remember(CampusRoutes.Path.VPN)
+            return normalized
         }
 
         com.buct.course.util.DiagLog.i(
             "WebVpn",
-            "auth-redirect ${originalReq.url.host}${originalReq.url.encodedPath} -> ${resp.header("Location").orEmpty().take(120)}"
+            "auth-redirect " + originalReq.url.host
         )
         resp.close()
-        if (originalReq.body?.isOneShot() == true) {
+        if (!replayable || owner != BuctWebVpn.owner() || chain.call().isCanceled()) {
             throw authRequiredException(
                 "WebVPN 统一身份认证会话已失效，请重新登录统一身份认证"
             )
         }
 
-        val refreshedTicket = BuctWebVpn.ensureTicket(forceRefresh = true)
+        val refreshedTicket = BuctWebVpn.renewRejected(ticket)
         if (refreshedTicket.isNullOrBlank()) {
             throw authRequiredException(
                 "WebVPN 统一身份认证会话已失效，请重新登录统一身份认证"
             )
         }
 
-        val retryReq = buildVpnRequest(originalReq, refreshedTicket)
+        if (chain.call().isCanceled()) throw IOException("请求已取消")
+        val retryReq = buildVpnRequest(originalReq, refreshedTicket, owner)
         val retryResp = chain.proceed(retryReq)
         if (BuctWebVpn.isVpnLoginRedirect(retryResp)) {
             retryResp.close()
@@ -1378,8 +1251,9 @@ class BuctWebVpnInterceptor : Interceptor {
                 "WebVPN 统一身份认证会话已失效，请重新登录统一身份认证"
             )
         }
-        BuctWebVpn.updateTicketFromResponse(retryResp)
-        return normalizeVpnResponse(retryResp, originalReq)
+        val normalized = normalizeVpnResponse(retryResp, originalReq)
+        if (normalized.code in 200..399) remember(CampusRoutes.Path.VPN)
+        return normalized
     }
 
     private fun authRequiredException(prefix: String, cause: Throwable? = null): BuctWebVpnAuthRequiredException {
@@ -1388,11 +1262,19 @@ class BuctWebVpnInterceptor : Interceptor {
         return BuctWebVpnAuthRequiredException(msg, cause)
     }
 
-    private fun buildVpnRequest(originalReq: Request, ticket: String): Request {
+    private fun buildVpnRequest(originalReq: Request, ticket: String, owner: String): Request {
+        if (owner != BuctWebVpn.owner()) throw IOException("账号已切换")
+        val cookies = linkedMapOf<String, String>()
+        jar.loadForRequest(originalReq.url).forEach { cookies.putIfAbsent(it.name, it.value) }
+        originalReq.header("Cookie").orEmpty().split(';').forEach { part ->
+            if ('=' in part) cookies[part.substringBefore('=').trim()] = part.substringAfter('=').trim()
+        }
+        val business = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
         val builder = originalReq.newBuilder()
             .url(BuctWebVpn.toVpnUrl(originalReq.url))
-            .header(BuctWebVpn.HEADER_VPN_TICKET_INTERNAL, ticket)
-            .header("Cookie", BuctWebVpn.vpnCookieHeader(originalReq.header("Cookie"), ticket))
+            .removeHeader("Host")
+            .removeHeader("Cookie")
+            .tag(VpnRoute::class.java, VpnRoute(ticket, business, owner))
 
         if (originalReq.header("Origin") != null) {
             builder.header("Origin", BuctWebVpn.VPN_BASE)
@@ -1413,20 +1295,22 @@ class BuctWebVpnInterceptor : Interceptor {
         if (resp.code in 300..399) {
             val loc = resp.header("Location")?.trim().orEmpty()
             if (loc.isNotEmpty()) {
-                val resolved = when {
-                    // 网关自己返回的相对 VPN 路径：/https/<hexHost>/...
-                    loc.startsWith("/https/") || loc.startsWith("/http/") -> resp.request.url.resolve(loc)
-                    loc.startsWith("/") -> originalReq.url.resolve(loc)
-                    else -> resp.request.url.resolve(loc)
-                }
-                val restored = resolved?.let { BuctWebVpn.fromVpnUrl(it) }
-                if (restored != null) {
-                    builder.header("Location", restored.toString())
-                } else if (resolved != null) {
-                    builder.header("Location", resolved.toString())
+                BuctWebVpn.businessLocation(originalReq.url, loc)?.let {
+                    builder.header("Location", it.toString())
                 }
             }
         }
+        val route = resp.request.tag(VpnRoute::class.java)
+        if (route == null || route.owner != BuctWebVpn.owner()) {
+            resp.close()
+            throw IOException("WebVPN 请求已失效")
+        }
+        val rawCookies = route.responseCookies
+        rawCookies.forEach { builder.addHeader("Set-Cookie", it) }
+        val businessCookies = rawCookies.mapNotNull {
+            okhttp3.Cookie.parse(originalReq.url, it)
+        }
+        if (businessCookies.isNotEmpty()) jar.saveFromResponse(originalReq.url, businessCookies)
         return builder.build()
     }
 }
@@ -1435,18 +1319,30 @@ class BuctWebVpnInterceptor : Interceptor {
  * 网络层 Cookie 兜底拦截器：在 OkHttp BridgeInterceptor 之后运行，防止客户端 CookieJar
  * （如 .buct.edu.cn 全局 Cookie 或旧缓存）覆盖当前请求的 WebVPN 票据，同时剥离内部传递头。
  */
-class BuctWebVpnNetworkInterceptor : Interceptor {
+private class BuctWebVpnNetworkInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val req = chain.request()
-        val ticket = req.header(BuctWebVpn.HEADER_VPN_TICKET_INTERNAL)
-            ?: return chain.proceed(req)
-        val mergedCookie = BuctWebVpn.vpnCookieHeader(req.header("Cookie"), ticket)
+        val route = req.tag(VpnRoute::class.java) ?: return chain.proceed(req)
+        if (req.url.host != BuctWebVpn.VPN_HOST || !req.url.isHttps || route.owner != BuctWebVpn.owner())
+            throw IOException("WebVPN 请求目标或账号已变更")
+        // BridgeInterceptor 已经运行。只用原业务域的 Cookie，避免把其他子系统的会话带进来。
         val cleanReq = req.newBuilder()
-            .removeHeader(BuctWebVpn.HEADER_VPN_TICKET_INTERNAL)
-            .header("Cookie", mergedCookie)
+            .header("Cookie", BuctWebVpn.vpnCookieHeader(route.cookie, route.ticket))
             .build()
         val resp = chain.proceed(cleanReq)
-        BuctWebVpn.updateTicketFromResponse(resp)
-        return resp
+        if (route.owner != BuctWebVpn.owner()) {
+            resp.close()
+            throw IOException("账号已切换")
+        }
+        val business = mutableListOf<String>()
+        for (raw in resp.headers("Set-Cookie")) {
+            if (raw.substringBefore('=').trim().lowercase() in BuctWebVpn.gatewayOnlyCookies) continue
+            business += raw.replace(Regex("""(?i);\s*domain=\.?w\.buct\.edu\.cn(?=;|$)"""), "")
+        }
+        // 网关域不能保存业务 Cookie，交给应用层按原主机写回。
+        val builder = resp.newBuilder().removeHeader("Set-Cookie")
+        if (!BuctWebVpn.isVpnLoginRedirect(resp)) BuctWebVpn.updateTicketFromResponse(resp, route.ticket)
+        route.responseCookies = business
+        return builder.build()
     }
 }

@@ -2,6 +2,7 @@ package com.buct.course.ui.route
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,6 +30,19 @@ import com.buct.course.ui.screen.TyglScreen
 fun ToolboxRoute() {
     var openModule by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(enabled = openModule != null) { openModule = null }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val sessions = com.buct.course.manager.UserManager.getInstance().sessionState
+    val session by sessions.state.collectAsState()
+    var ready by androidx.compose.runtime.remember(openModule, session.token) { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(openModule, session.token) {
+        val expected = session.token
+        com.buct.course.utils.SessionRepair.onPageEntry(context, expected)
+        ready = sessions.isCurrent(expected)
+    }
+    if (!ready) {
+        com.buct.course.ui.system.SystemLoadingState(text = "正在更新登录状态…")
+        return
+    }
     when (val moduleId = openModule) {
         null -> ToolboxHomeScreen(onOpen = { openModule = it })
         ToolboxModules.COURSES -> CourseSectionRoute(onBack = { openModule = null })

@@ -12,6 +12,19 @@ import com.buct.course.manager.UserManager
  */
 object SessionRepair {
 
+    /** 同一会话短时间内切页共享一次成功登录。令牌变化后由页面的新 effect 重查。 */
+    suspend fun onPageEntry(context: Context, expected: com.buct.course.manager.SessionToken) {
+        val user = UserManager.getInstance()
+        if (user.isDemoMode || user.currentSchool?.id != "buct" || !SyncSettings.enabled(context) ||
+            !user.sessionState.isCurrent(expected) || !user.canAutoRelogin() ||
+            SessionRenewer.recentlyRenewed(expected, 5 * 60_000L)) return
+        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+            SessionRenewer.request(expected) {
+                if (cont.isActive) cont.resumeWith(Result.success(Unit))
+            }
+        }
+    }
+
     data class Outcome(val ok: Boolean, val message: String? = null)
 
     /**

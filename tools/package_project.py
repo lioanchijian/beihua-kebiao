@@ -1,5 +1,5 @@
 import os, zipfile, pathlib
-root = pathlib.Path(r'D:\lwh\北化课表 - 副本')
+root = pathlib.Path(r'<项目目录>')
 out = root / 'packages' / '北化课表-完整项目-1.0.9.8.zip'
 exclude_parts = {'.git', '.gradle', 'build', '.idea', '.kotlin', '.settings', '__pycache__', 'private', 'node_modules'}
 exclude_names = {'local.properties', 'site.zip', '.cursor-tmp-captcha.png', '.cursor-tmp-captcha2.png'}

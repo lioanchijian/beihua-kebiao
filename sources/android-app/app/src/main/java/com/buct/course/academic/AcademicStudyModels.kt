@@ -21,7 +21,7 @@ data class AcademicScheduleEntry(
 data class AcademicGrade(
     val name: String, val score: String, val credits: String, val gradePoint: String,
     val type: String = "", val term: String = "", val code: String = "",
-    val college: String = "", val sectionId: String = "", val detail: String = ""
+    val college: String = "", val sectionId: String = "", val detail: String = "", val numericScore: Double? = null
 )
 
 data class AcademicGradeReport(

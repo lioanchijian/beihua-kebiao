@@ -174,12 +174,12 @@ fun AcademicCourseListRoute(school: SchoolConfig) {
                     }
                 }
                 if (categories.isNotEmpty()) SystemPicker(
-                    options = listOf(if (school.academicSystem == AcademicSystem.ZF_OLD.id) "全部课程类别" else "全部轮次与分类") + categories.map { it.name },
+                    options = listOf("全部轮次与分类") + categories.map { it.name },
                     selectedIndex = categories.indexOfFirst { it.id == selectedCategory } + 1,
                     onSelect = { index -> selectedCategory = if (index == 0) "" else categories[index - 1].id },
-                    label = if (school.academicSystem == AcademicSystem.ZF_OLD.id) "类别" else "轮次",
+                    label = "轮次",
                     modifier = Modifier.fillMaxWidth().padding(horizontal = PagePadding, vertical = 8.dp),
-                    maxLabelLines = if (school.academicSystem == AcademicSystem.ZF_OLD.id) 1 else 2
+                    maxLabelLines = 2
                 )
             }
         }
@@ -226,33 +226,29 @@ fun AcademicCourseListRoute(school: SchoolConfig) {
                         onToggleSelection = { id, selected -> checkedIds = if (selected) checkedIds - id else checkedIds + id },
                         onEnterMultiSelect = { id -> if (!selecting) { multiSelect = true; checkedIds = setOf(id) } },
                         onFetchDetails = { classes, complete ->
-                            if (school.academicSystem in setOf(AcademicSystem.QZ.id, AcademicSystem.QZ_OLD.id)) {
-                                complete(classes.isNotEmpty())
-                            } else {
-                                val requestCategory = selectedCategory
-                                val requestRevision = revision
-                                scope.launch {
-                                    try {
-                                        val sections = withContext(Dispatchers.IO) {
-                                            // 同一课程组的行是同一门课的教学班（正方列表按教学班粒度返回），
-                                            // 每个选课分类只需取一行请求；逐行请求会在几十行的组上串行几十轮。
-                                            classes.distinctBy { it.completeParams["academic_scope_id"] }.flatMap { request ->
-                                                AcademicCourseBridge.listSections(school, account, request, expectedSession)
-                                            }.distinctBy { it.completeParams["academic_scope_id"] to it.classId }
-                                        }
-                                        if (!sessions.isCurrent(expectedSession) || selectedCategory != requestCategory || revision != requestRevision) return@launch
-                                        classes.forEach { requested ->
-                                            courses = AcademicCourseBridge.mergeSections(courses, requested,
-                                                sections.filter { it.completeParams["academic_scope_id"] == requested.completeParams["academic_scope_id"] })
-                                        }
-                                        complete(sections.isNotEmpty())
-                                        if (sections.isEmpty()) GlassToaster.show("当前课程没有可查看的教学班，请刷新重试")
-                                    } catch (e: CancellationException) { throw e }
-                                    catch (e: Exception) {
-                                        if (sessions.isCurrent(expectedSession) && selectedCategory == requestCategory && revision == requestRevision) {
-                                            complete(false)
-                                            GlassToaster.show(e.message ?: "教学班加载失败，请重试")
-                                        }
+                            val requestCategory = selectedCategory
+                            val requestRevision = revision
+                            scope.launch {
+                                try {
+                                    val sections = withContext(Dispatchers.IO) {
+                                        // 同一课程组的行是同一门课的教学班（正方列表按教学班粒度返回），
+                                        // 每个选课分类只需取一行请求；逐行请求会在几十行的组上串行几十轮。
+                                        classes.distinctBy { it.completeParams["academic_scope_id"] }.flatMap { request ->
+                                            AcademicCourseBridge.listSections(school, account, request, expectedSession)
+                                        }.distinctBy { it.completeParams["academic_scope_id"] to it.classId }
+                                    }
+                                    if (!sessions.isCurrent(expectedSession) || selectedCategory != requestCategory || revision != requestRevision) return@launch
+                                    classes.forEach { requested ->
+                                        courses = AcademicCourseBridge.mergeSections(courses, requested,
+                                            sections.filter { it.completeParams["academic_scope_id"] == requested.completeParams["academic_scope_id"] })
+                                    }
+                                    complete(sections.isNotEmpty())
+                                    if (sections.isEmpty()) GlassToaster.show("当前课程没有可查看的教学班，请刷新重试")
+                                } catch (e: CancellationException) { throw e }
+                                catch (e: Exception) {
+                                    if (sessions.isCurrent(expectedSession) && selectedCategory == requestCategory && revision == requestRevision) {
+                                        complete(false)
+                                        GlassToaster.show(e.message ?: "教学班加载失败，请重试")
                                     }
                                 }
                             }
@@ -369,7 +365,7 @@ fun AcademicGrabQueueRoute(school: SchoolConfig) {
     var items by remember(account) { mutableStateOf(store.items(account)) }
     var target by remember(account) { mutableStateOf(store.target(account)) }
     var itemStatuses by remember(account) { mutableStateOf(store.statuses(account)) }
-    var parallel by remember(account) { mutableStateOf(prefs.getBoolean("parallel_mode_$account", false) && school.academicSystem == AcademicSystem.ZF.id) }
+    val parallel = false
     var interval by remember(account) { mutableStateOf(prefs.getString("interval_$account", "1500").orEmpty()) }
     var maxRetry by remember(account) { mutableStateOf(prefs.getString("max_retry_$account", "100").orEmpty()) }
     var log by remember(account) { mutableStateOf(prefs.getString("log_text_$account", "").orEmpty()) }
@@ -384,7 +380,6 @@ fun AcademicGrabQueueRoute(school: SchoolConfig) {
     var showDateTimePicker by remember(account) { mutableStateOf(false) }
     var showManualAdd by remember(account) { mutableStateOf(false) }
     var inputCourse by remember(account) { mutableStateOf("") }
-    var inputSection by remember(account) { mutableStateOf("") }
     var inputTeacher by remember(account) { mutableStateOf("") }
     var inputTime by remember(account) { mutableStateOf("") }
     var pendingScheduledStart by remember(account) { mutableStateOf(false) }
@@ -485,7 +480,7 @@ fun AcademicGrabQueueRoute(school: SchoolConfig) {
             if (!running && value == "GRABBING") com.buct.course.ui.screen.GrabQueueItemStatus.WAITING
             else runCatching { com.buct.course.ui.screen.GrabQueueItemStatus.valueOf(value) }.getOrDefault(com.buct.course.ui.screen.GrabQueueItemStatus.WAITING)
         },
-        onParallelModeChange = { parallel = it; prefs.edit().putBoolean("parallel_mode_$account", it).apply() },
+        onParallelModeChange = {},
         onQueueMoveItem = { from, to -> replace(items.toMutableList().apply { add(to, removeAt(from)) }) },
         onQueueRemoveItem = { index -> replace(items.filterIndexed { i, _ -> i != index }) },
         onQueueClear = { replace(emptyList()) }, showQueueModeLabels = true,
@@ -507,10 +502,6 @@ fun AcademicGrabQueueRoute(school: SchoolConfig) {
         content = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 com.buct.course.ui.screen.SchoolFormField(label = "课程名称", value = inputCourse, onValueChange = { inputCourse = it }, placeholder = "完整课程名称")
-                if (school.academicSystem == AcademicSystem.ZF.id) {
-                    com.buct.course.ui.screen.SchoolFormField(label = "教学班（选填）", value = inputSection, onValueChange = { inputSection = it },
-                        placeholder = "例如：篮球0003", helper = "按教学班名称匹配，留空则不限")
-                }
                 com.buct.course.ui.screen.SchoolFormField(label = "教师（选填）", value = inputTeacher, onValueChange = { inputTeacher = it })
                 com.buct.course.ui.screen.SchoolFormField(label = "上课时间（选填）", value = inputTime, onValueChange = { inputTime = it })
             }
@@ -518,10 +509,10 @@ fun AcademicGrabQueueRoute(school: SchoolConfig) {
             SystemPrimaryButton(text = "添加", enabled = inputCourse.isNotBlank() && !running, onClick = {
                 if (!sessions.isCurrent(expectedSession)) return@SystemPrimaryButton
                 val added = store.add(AcademicGrabItem(account, school.id, inputCourse.trim(), inputTeacher.trim(), inputTime.trim(),
-                    useExactMatch = false, sectionName = if (school.academicSystem == AcademicSystem.ZF.id) inputSection.trim() else ""))
+                    useExactMatch = false, sectionName = ""))
                 if (added) {
                     items = store.items(account); showManualAdd = false
-                    inputCourse = ""; inputSection = ""; inputTeacher = ""; inputTime = ""
+                    inputCourse = ""; inputTeacher = ""; inputTime = ""
                 } else GlassToaster.show("该课程已在队列中")
             })
         }, dismissButton = { SystemSecondaryButton(text = "取消", onClick = { showManualAdd = false }) })

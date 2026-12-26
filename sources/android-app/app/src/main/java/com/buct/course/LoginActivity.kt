@@ -81,6 +81,13 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
     private var pendingPasswordSchool: SchoolConfig? = null
     private var pendingPasswordUsername = ""
     private var pendingPasswordValue = ""
+    private var pendingPortalCookies = ""
+
+    private abstract inner class LoginCallback(private val gateway: PasswordLoginGateway) : PasswordLoginCallback {
+        override fun onPortalSession(cookies: String) = runOnUiThread {
+            if (activePasswordLoginGateway === gateway) pendingPortalCookies = cookies
+        }
+    }
     private var captchaImageBytes by mutableStateOf<ByteArray?>(null)
     private var secondarySmsRequired by mutableStateOf(false)
     private var secondarySmsPhoneMask by mutableStateOf("")
@@ -199,10 +206,6 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                     },
                     onOpenWebView = {
                         openWebView()
-                    },
-                    onSchoolAdded = {
-                        // Refresh schools list after adding
-                        schools = UserManager.getInstance().supportedSchools
                     },
                     onDemoMode = {
                         handleDemoMode()
@@ -383,7 +386,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
         passkeyCaptchaBytes.value = null
         pendingPasskeyUsername = username
         errorMessage = null
-        Log.d("BuctPasskey", "passkey native login, username=$username")
+        Log.d("BuctPasskey", "passkey native login")
         BuctWebAuthnManager.get().startAuthentication(username, passkeyAuthCallback)
     }
 
@@ -394,7 +397,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                 pendingPasskeyRequestId = requestId
                 pendingPasskeyFinishUrl = finishUrl
                 pendingPasskeySessionToken = sessionToken
-                Log.d("BuctPasskey", "options ready, requestId=$requestId finish=$finishUrl")
+                Log.d("BuctPasskey", "options ready")
                 startSoftwarePasskeyAuthentication(requestJson)
             }
         }
@@ -624,7 +627,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                 pendingRegisterFinishUrl = finishUrl
                 pendingRegisterSessionToken = sessionToken
                 val username = pendingRegisterUsername
-                Log.d("BuctPasskey", "creation options ready, requestId=$requestId")
+                Log.d("BuctPasskey", "creation options ready")
                 promptPasskeyBiometric(
                     title = "创建通行密钥",
                     subtitle = "验证指纹、面部或设备密码"
@@ -857,8 +860,6 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
             val key = validationKey
             validationJob = lifecycleScope.launch {
                 val result = runCatching { withContext(Dispatchers.IO) {
-                    if (currentSchool.academicSystem == "auto" && AcademicGatewayFactory.detect(currentSchool, key) == null)
-                        throw IllegalStateException("无法识别教务系统，请在学校配置中手动选择")
                     AcademicGatewayFactory.importCookie(currentSchool, key, cookieStr, username = username)
                     AcademicGatewayFactory.create(currentSchool, key).validateSession()
                 } }
@@ -875,7 +876,6 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                             errorMessage = "已登录，但未识别到学号，请使用密码登录或重新打开教务网页"
                             discardPendingPasswordLogin()
                         } else {
-                            UserManager.getInstance().updateSchoolConfig(currentSchool)
                             finishAcademicLogin(currentSchool, cookieStr, identity.studentName.ifBlank { academicGateway?.studentName.orEmpty() }, id)
                         }
                     }
@@ -906,10 +906,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                 val html = response.body?.string() ?: ""
                 
                 // 3. Logic to check success
-                val isLoginPage = html.contains("用户登录") ||
-                        html.contains("登 录") ||
-                        html.contains("统一身份认证") ||
-                        html.contains("请先登录")
+                val isLoginPage = com.buct.course.network.isAcademicLoginResponse(response.code, html)
 
                 val name = CourseParser.parseStudentName(html)
                 val studentId = CourseParser.parseStudentId(html)
@@ -918,7 +915,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                         html.contains("xsxxwh") ||
                         html.contains("index_initMenu")
 
-                val success = !isLoginPage && (name != null || hasWelcomeSign)
+                val success = response.isSuccessful && !isLoginPage && (name != null || hasWelcomeSign)
 
                 runOnUiThread {
                     if (generation != academicValidationGeneration || isFinishing || isDestroyed) return@runOnUiThread
@@ -931,7 +928,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                             return@runOnUiThread
                         }
                         val studentNameParsed = name ?: "同学"
-                        val studentIdParsed = studentId ?: ""
+                        val studentIdParsed = studentId.orEmpty().ifBlank { pendingPasswordUsername }
                         
                         // 保存信息
                         bindingStudentName = studentNameParsed
@@ -1027,6 +1024,11 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                 cookieStr.trim(),
                 pendingPasswordValue
             )
+            // 身份验证完成、账号已确定后再保存本次 CAS 会话，首次进入页面无需再输一次密码。
+            if (pendingPortalCookies.isNotBlank()) {
+                runCatching { com.buct.course.login.BuctWebVpn.updateSidCookies(pendingPortalCookies) }
+            }
+            com.buct.course.utils.SessionRenewer.loginSucceeded(userManager.sessionState.token)
         } else {
             userManager.saveCookieLogin(cookieStr.trim())
         }
@@ -1066,13 +1068,14 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
         captchaImageBytes = null
 
         pendingPasswordUsername = username
+        pendingPortalCookies = ""
         pendingPasswordValue = password
         pendingPasswordSchool = school
         activePasswordLoginGateway?.clearSensitiveState()
         val gateway = PasswordLoginGatewayFactory.create(school)
         activePasswordLoginGateway = gateway
 
-        gateway.login(school, username, password, object : PasswordLoginCallback {
+        gateway.login(school, username, password, object : LoginCallback(gateway) {
             override fun onSuccess(cookie: String) {
                 runOnUiThread {
                     if (selectedLoginSchool?.id != school.id) {
@@ -1141,7 +1144,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                     isLoading = false
                     errorMessage = message
                     discardPendingPasswordLogin()
-                    Log.e(TAG, "onError called: $message")
+                    Log.e(TAG, "登录请求失败")
                 }
             }
 
@@ -1149,7 +1152,6 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                 runOnUiThread {
                     isLoading = false
                     errorMessage = message
-                    UserManager.getInstance().updateSchoolConfig(school)
                     discardPendingPasswordLogin()
                     openWebView()
                 }
@@ -1168,7 +1170,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
             errorMessage = "登录会话已失效，请重新登录"
             return
         }
-        gateway.submitCaptcha(code, object : PasswordLoginCallback {
+        gateway.submitCaptcha(code, object : LoginCallback(gateway) {
             override fun onSuccess(cookie: String) {
                 Log.d(TAG, "Captcha submit: login SUCCESS")
                 runOnUiThread {
@@ -1235,7 +1237,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
             }
 
             override fun onError(message: String) {
-                Log.e(TAG, "Captcha submit error: $message")
+                Log.e(TAG, "验证码提交失败")
                 runOnUiThread {
                     isLoading = false
                     captchaImageBytes = null
@@ -1373,7 +1375,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
         }
         secondarySmsSubmitting = true
         errorMessage = null
-        buctGateway.submitSecondarySmsCode(code.trim(), secondarySmsRememberDevice, object : PasswordLoginCallback {
+        buctGateway.submitSecondarySmsCode(code.trim(), secondarySmsRememberDevice, object : LoginCallback(gateway) {
             override fun onSuccess(cookie: String) {
                 runOnUiThread {
                     if (selectedLoginSchool?.id != school.id) {
@@ -1442,6 +1444,7 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
         activePasswordLoginGateway = null
         pendingPasswordSchool = null
         pendingPasswordUsername = ""
+        pendingPortalCookies = ""
         pendingPasswordValue = ""
         pendingPasswordLogin = false
         secondarySmsRequired = false

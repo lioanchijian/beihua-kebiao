@@ -1,6 +1,6 @@
 ﻿from PIL import Image, ImageFilter
 import os
-src='D:/lwh'; out=r'D:/lwh/site/assets/screenshots'
+src='<截图目录>'; out=r'<站点目录>/assets/screenshots'
 def save(src_name,out_name,boxes=()):
     im=Image.open(os.path.join(src,src_name)).convert('RGB'); w,h=im.size
     for (x1,y1,x2,y2) in boxes:

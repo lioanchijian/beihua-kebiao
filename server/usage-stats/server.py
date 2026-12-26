@@ -384,6 +384,61 @@ def fr_thread(c, owner, friend, since_id=0, limit=300):
     } for r in rows]
 
 
+ANNOUNCEMENT_PATH = os.environ.get(
+    "BEIHUA_ANNOUNCEMENT_PATH", "/var/www/beihua/announcement.json"
+)
+
+
+def announcement_read():
+    try:
+        with open(ANNOUNCEMENT_PATH, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        raw = {"announcements": []}
+    if isinstance(raw, dict) and isinstance(raw.get("announcements"), list):
+        items = raw["announcements"]
+    elif isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict) and all(k in raw for k in ("id", "title", "content")):
+        items = [raw]
+    else:
+        items = []
+    return [x for x in items if isinstance(x, dict)]
+
+
+def announcement_write(items):
+    folder = os.path.dirname(ANNOUNCEMENT_PATH) or "."
+    os.makedirs(folder, exist_ok=True)
+    tmp = ANNOUNCEMENT_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"announcements": items}, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, ANNOUNCEMENT_PATH)
+
+
+def announcement_clean(data):
+    ident = str(data.get("id", "")).strip()
+    title = str(data.get("title", "")).strip()
+    content = str(data.get("content", "")).strip()
+    if not ident or len(ident) > 100 or not re.fullmatch(r"[A-Za-z0-9_.:-]+", ident):
+        raise ValueError("id 不能为空，只能包含字母、数字、下划线、点、冒号或短横线（≤100）")
+    if not title or len(title) > 120:
+        raise ValueError("标题不能为空，且不超过 120 字")
+    if not content or len(content) > 20000:
+        raise ValueError("正文不能为空，且不超过 20000 字")
+    kind = str(data.get("type", "info"))
+    if kind not in ("info", "warning", "important"):
+        kind = "info"
+    ctype = str(data.get("contentType", "markdown"))
+    if ctype not in ("text", "markdown"):
+        ctype = "markdown"
+    return {
+        "id": ident, "title": title, "content": content, "type": kind,
+        "contentType": ctype, "showOnce": bool(data.get("showOnce", True)),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args): pass
     def send_json(self, code, obj):
@@ -545,6 +600,43 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, {"ok": True, "status": "banned" if action == "ban" else "resolved"})
                 finally:
                     c.close()
+            # ---------- 公告：后台发布 / 修改 / 删除 ----------
+            if path == "/api/announcement/admin/save":
+                if not hmac.compare_digest(str(data.get("token", "")), TOKEN):
+                    return self.send_json(403, {"ok": False, "error": "token 无效"})
+                try:
+                    item = announcement_clean(data)
+                except ValueError as exc:
+                    return self.send_json(400, {"ok": False, "error": str(exc)})
+                items = announcement_read()
+                original = str(data.get("originalId", "") or "").strip()
+                existing_idx = next((i for i, x in enumerate(items) if x.get("id") == original), None) if original else None
+                if original and existing_idx is None:
+                    return self.send_json(404, {"ok": False, "error": "要编辑的公告不存在，可能已被删除"})
+                if any(x.get("id") == item["id"] and i != existing_idx for i, x in enumerate(items)):
+                    return self.send_json(400, {"ok": False, "error": "已存在相同 id 的公告"})
+                if existing_idx is None:
+                    items.insert(0, item)
+                else:
+                    items[existing_idx] = item
+                try:
+                    announcement_write(items)
+                except OSError:
+                    return self.send_json(500, {"ok": False, "error": "写入公告文件失败，请检查目录权限"})
+                return self.send_json(200, {"ok": True, "announcements": items})
+            if path == "/api/announcement/admin/delete":
+                if not hmac.compare_digest(str(data.get("token", "")), TOKEN):
+                    return self.send_json(403, {"ok": False, "error": "token 无效"})
+                target = str(data.get("id", "")).strip()
+                items = announcement_read()
+                remaining = [x for x in items if x.get("id") != target]
+                if len(remaining) == len(items):
+                    return self.send_json(404, {"ok": False, "error": "公告不存在"})
+                try:
+                    announcement_write(remaining)
+                except OSError:
+                    return self.send_json(500, {"ok": False, "error": "写入公告文件失败，请检查目录权限"})
+                return self.send_json(200, {"ok": True, "announcements": remaining})
             # ---------- 好友：加好友 / 通过请求 ----------
             if path == "/api/friend/request":
                 c = db()
@@ -993,6 +1085,16 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(token, TOKEN):
                 return self.send_html(403, "<h1>403</h1><p>治理后台需要私有 token。</p>")
             return self.send_html(200, moderation_page(html.escape(token, quote=True)))
+        if u.path == "/announcements":
+            token = (q.get("token") or [""])[0]
+            if not hmac.compare_digest(token, TOKEN):
+                return self.send_html(403, "<h1>403</h1><p>公告管理后台需要私有 token。</p>")
+            return self.send_html(200, announcements_page(html.escape(token, quote=True)))
+        if u.path == "/api/announcement/admin/list":
+            token = (q.get("token") or [""])[0]
+            if not hmac.compare_digest(token, TOKEN):
+                return self.send_json(403, {"ok": False, "error": "token 无效"})
+            return self.send_json(200, {"ok": True, "announcements": announcement_read()})
         if u.path not in ("/stats", "/api/stats/summary"): return self.send_json(404, {"ok": False})
         token = (q.get("token") or [""])[0]
         if not hmac.compare_digest(token, TOKEN): return self.send_html(403, "<h1>403</h1><p>统计页需要私有 token。</p>")
@@ -1049,7 +1151,7 @@ button{background:#2563eb;color:#fff;border:0;border-radius:12px;padding:0 18px;
 button:disabled{opacity:.5;cursor:default}
 .empty{flex:1;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:13px}
 </style></head><body><main>
-<div class=side><h1>意见反馈</h1><div class=hint>只收到匿名短号与消息正文，不含姓名、学号、密码。点会话即可回复。<a href="/moderation?token=__TOKEN__" style="color:#93c5fd">好友治理 →</a></div><div class=list id=list></div></div>
+<div class=side><h1>意见反馈</h1><div class=hint>只收到匿名短号与消息正文，不含姓名、学号、密码。点会话即可回复。<a href="/moderation?token=__TOKEN__" style="color:#93c5fd">好友治理 →</a> · <a href="/announcements?token=__TOKEN__" style="color:#93c5fd">公告管理 →</a></div><div class=list id=list></div></div>
 <div class=chat id=chat><div class=empty>从左侧选一个会话来回复</div></div>
 </main>
 <script>
@@ -1184,7 +1286,7 @@ button:disabled{opacity:.5;cursor:default}
 a{color:#93c5fd}
 </style></head><body><main>
 <h1>好友治理</h1>
-<div class=muted>处理举报、查看封禁状态、控制好友功能总开关。只展示匿名短号和昵称，不含学号密码。<a href="/feedback?token=__TOKEN__">去意见反馈后台</a></div>
+<div class=muted>处理举报、查看封禁状态、控制好友功能总开关。只展示匿名短号和昵称，不含学号密码。<a href="/feedback?token=__TOKEN__">去意见反馈后台</a> · <a href="/announcements?token=__TOKEN__">公告管理 →</a></div>
 <div class=card><div class=row><b>好友功能：</b><span id=state>加载中…</span><button id=toggle>切换</button></div><div class=muted id=hint></div></div>
 <div class=card><div class=row><b>举报记录</b><span class=muted id=count></span></div><div id=list class=empty>加载中…</div></div>
 <script>
@@ -1253,6 +1355,138 @@ async function load(){
 }
 load(); setInterval(load, 10000);
 </script></body></html>"""
+
+
+ANNOUNCEMENTS_HTML = """<!doctype html><html lang=zh-CN><head><meta charset=utf-8>
+<meta name=viewport content='width=device-width,initial-scale=1'><title>北化课表 · 公告管理</title>
+<style>
+*{box-sizing:border-box}
+body{background:#0b1220;color:#e5edff;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;padding:24px}
+main{max-width:900px;margin:auto}
+h1{font-size:22px;margin:0 0 6px}
+.muted{color:#94a3b8;font-size:12px;line-height:1.7}
+.card{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:16px;margin:18px 0}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+label{display:block;color:#94a3b8;font-size:12px;margin:12px 0 5px}
+label.check{display:flex;align-items:center;gap:6px;margin-top:30px;color:#e5edff;font-size:13px}
+input[type=text],select,textarea{width:100%;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:10px;color:#e5edff;padding:9px 10px;font-size:13px;font-family:inherit}
+textarea{line-height:1.6;resize:vertical}
+input:focus,select:focus,textarea:focus{outline:none;border-color:#60a5fa}
+button{background:#2563eb;color:#fff;border:0;border-radius:10px;padding:8px 12px;font-size:13px;cursor:pointer}
+button.danger{background:#dc2626}button.ghost{background:rgba(255,255,255,.10)}
+button:disabled{opacity:.5;cursor:default}
+.item{display:flex;gap:14px;align-items:flex-start;border-top:1px solid rgba(255,255,255,.08);padding:12px 0}
+.item:first-child{border-top:0}
+.item .body{flex:1;min-width:0}
+.item .title{font-weight:600;font-size:14px}
+.item .meta{color:#94a3b8;font-size:12px;margin-top:5px;word-break:break-all}
+.item .preview{color:#cbd5e1;font-size:12px;margin-top:5px;white-space:pre-wrap;word-break:break-word;max-height:70px;overflow:hidden}
+.item .actions{display:flex;gap:8px;flex-shrink:0}
+.badge{display:inline-block;border-radius:8px;padding:1px 7px;font-size:11px;background:rgba(148,163,184,.2);color:#cbd5e1;margin-left:4px}
+.badge.ok{background:rgba(34,197,94,.18);color:#86efac}
+.badge.warn{background:rgba(245,158,11,.2);color:#fcd34d}
+.badge.important{background:rgba(239,68,68,.2);color:#fca5a5}
+.empty{color:#64748b;font-size:13px;padding:10px 0}
+a{color:#93c5fd}
+#msg{font-size:12px;color:#93c5fd}
+</style></head><body><main>
+<h1>公告管理</h1>
+<div class=muted>保存后会写入服务器的 <code>announcement.json</code>，App 下次启动时弹出；<code>showOnce=true</code> 只弹一次，改 id 会重新弹。<a href="/feedback?token=__TOKEN__">意见反馈</a> · <a href="/moderation?token=__TOKEN__">好友治理</a> · <a href="/stats?token=__TOKEN__">使用统计</a></div>
+<div class=card>
+  <div class=row><b id=formTitle>新建公告</b><span style=flex:1></span><button class=ghost id=resetBtn type=button>清空 / 新建</button></div>
+  <input type=hidden id=originalId>
+  <label>公告 ID（唯一，字母数字下划线）</label><input type=text id=id placeholder="如 notice_20261226_1">
+  <label>标题</label><input type=text id=title placeholder="公告标题">
+  <div class=row>
+    <div style=flex:1;min-width:140px><label>类型</label><select id=type><option value=info>info · 普通</option><option value=warning>warning · 提醒</option><option value=important>important · 重要</option></select></div>
+    <div style=flex:1;min-width:140px><label>正文格式</label><select id=contentType><option value=markdown>markdown</option><option value=text>纯文本</option></select></div>
+    <label class=check><input type=checkbox id=showOnce checked> 只弹一次（showOnce）</label>
+  </div>
+  <label>正文</label><textarea id=content rows=8 placeholder="支持 Markdown 语法…"></textarea>
+  <div class=row style=margin-top:14px><button id=saveBtn type=button>保存公告</button><span id=msg></span></div>
+</div>
+<div class=card><div class=row><b>已有公告</b><span class=muted id=count></span></div><div id=list class=empty>加载中…</div></div>
+<script>
+const TOKEN="__TOKEN__";
+const $=id=>document.getElementById(id);
+let items=[];
+function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
+async function api(path){
+  const r=await fetch(path+(path.includes('?')?'&':'?')+'token='+encodeURIComponent(TOKEN));
+  return r.json();
+}
+function render(){
+  $('count').textContent=items.length+' 条';
+  const list=$('list');
+  if(!items.length){list.className='empty';list.textContent='暂无公告，发布第一条吧。';return;}
+  list.className='';
+  list.innerHTML=items.map((a,i)=>{
+    const kind=esc(a.type||'info');
+    const once=a.showOnce===false?'<span class="badge warn">每次显示</span>':'<span class="badge ok">只弹一次</span>';
+    return '<div class=item><div class=body><div class=title>'+esc(a.title)+' <span class="badge '+kind+'">'+kind+'</span> '+once+' <span class=badge>'+esc(a.contentType||'text')+'</span></div>'
+      +'<div class=meta>id: '+esc(a.id)+'</div>'
+      +'<div class=preview>'+esc((a.content||'').slice(0,180))+'</div></div>'
+      +'<div class=actions><button class=ghost type=button onclick="editItem('+i+')">编辑</button>'
+      +'<button class=danger type=button onclick="deleteItem('+i+')">删除</button></div></div>';
+  }).join('');
+}
+function fillId(){
+  if(!$('id').value.trim()){
+    const d=new Date();const p=n=>String(n).padStart(2,'0');
+    $('id').value='notice_'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds());
+  }
+}
+function resetForm(){
+  $('originalId').value='';$('id').value='';$('title').value='';$('content').value='';
+  $('type').value='info';$('contentType').value='markdown';$('showOnce').checked=true;
+  $('formTitle').textContent='新建公告';$('msg').textContent='';
+  fillId();
+}
+function editItem(i){
+  const a=items[i];
+  $('originalId').value=a.id||'';$('id').value=a.id||'';$('title').value=a.title||'';
+  $('type').value=a.type||'info';$('contentType').value=a.contentType||'markdown';
+  $('showOnce').checked=a.showOnce!==false;$('content').value=a.content||'';
+  $('formTitle').textContent='编辑公告';$('msg').textContent='';
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+async function save(){
+  const payload={token:TOKEN,originalId:$('originalId').value.trim(),id:$('id').value.trim(),
+    title:$('title').value.trim(),content:$('content').value,type:$('type').value,
+    contentType:$('contentType').value,showOnce:$('showOnce').checked};
+  if(!payload.id||!payload.title||!payload.content.trim()){$('msg').textContent='id、标题、正文都不能为空';return;}
+  if(!/^[A-Za-z0-9_.:-]+$/.test(payload.id)){$('msg').textContent='id 只能包含字母、数字、下划线、点、冒号或短横线';return;}
+  $('saveBtn').disabled=true;
+  try{
+    const r=await fetch('/api/announcement/admin/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const d=await r.json();
+    if(d.ok){items=d.announcements||[];render();resetForm();$('msg').textContent='已保存，App 下次启动生效';}
+    else $('msg').textContent=d.error||'保存失败';
+  }catch(e){$('msg').textContent='网络异常，请重试';}
+  $('saveBtn').disabled=false;
+}
+async function deleteItem(i){
+  const a=items[i];
+  if(!confirm('确定删除《'+(a.title||a.id)+'》吗？删除后不可恢复。'))return;
+  try{
+    const r=await fetch('/api/announcement/admin/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:TOKEN,id:a.id})});
+    const d=await r.json();
+    if(d.ok){items=d.announcements||[];render();}
+    else alert(d.error||'删除失败');
+  }catch(e){alert('网络异常');}
+}
+$('saveBtn').onclick=save;
+$('resetBtn').onclick=resetForm;
+(async function(){
+  resetForm();
+  try{const d=await api('/api/announcement/admin/list');if(d.ok){items=d.announcements||[];}}catch(e){}
+  render();
+})();
+</script></body></html>"""
+
+
+def announcements_page(token):
+    return ANNOUNCEMENTS_HTML.replace("__TOKEN__", token)
 
 
 def moderation_page(token):

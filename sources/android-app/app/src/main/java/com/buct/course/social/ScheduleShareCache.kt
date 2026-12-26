@@ -10,11 +10,14 @@ import com.buct.course.manager.UserManager
  * 避免切换账号后拿到旧值。
  */
 object ScheduleShareCache {
-    @Volatile
-    var rawJson: String = ""
+    private data class Timetable(val account: String, val term: String, val json: String)
+    @Volatile private var latest: Timetable? = null
 
-    @Volatile
-    var termLabel: String = ""
+    internal fun update(account: String, term: String, json: String) {
+        latest = Timetable(account, term, json)
+    }
+
+    internal fun clear() { latest = null }
 
     data class Snapshot(
         val json: String,
@@ -25,17 +28,18 @@ object ScheduleShareCache {
     )
 
     fun snapshot(context: android.content.Context? = null): Snapshot? {
-        val json = rawJson.takeIf { it.isNotBlank() } ?: return null
+        val timetable = latest ?: return null
         val user = runCatching { UserManager.getInstance() }.getOrNull() ?: return null
         if (context != null) runCatching { user.init(context) }
+        if (user.currentAccountStorageKey != timetable.account || user.isDemoMode) return null
         // 学号不传：账号记录里的 studentId 经常是空的（教务返回里没有），
         // 传空字符串反而在接收端显示成"未记录学号"，不如只带姓名 + 学期。
         return Snapshot(
-            json = json,
+            json = timetable.json,
             ownerName = user.studentName.orEmpty(),
             ownerStudentId = "",
             school = runCatching { user.currentSchool?.name }.getOrNull().orEmpty(),
-            term = termLabel
+            term = timetable.term
         )
     }
 }

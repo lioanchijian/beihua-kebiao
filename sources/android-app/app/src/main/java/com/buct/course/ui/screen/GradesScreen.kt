@@ -118,7 +118,8 @@ data class GradeItemUi(
     val teachingClass: String = "",
     val jxbId: String = "",
     val jobId: String = "",
-    val detail: String = ""
+    val detail: String = "",
+    val numericScore: Double? = null
 )
 
 data class ExamItemUi(
@@ -317,11 +318,17 @@ internal fun effectiveGradePoint(grade: GradeItemUi): Double? {
     return fromApi ?: gradePointFor(grade.grade)
 }
 
-internal fun semesterAverageGpa(grades: List<GradeItemUi>): String {
+internal fun semesterAverageGpa(grades: List<GradeItemUi>): String =
+    weightedGradeValue(grades, ::effectiveGradePoint)
+
+internal fun weightedAverageScore(grades: List<GradeItemUi>): String =
+    weightedGradeValue(grades) { (it.grade.trim().toDoubleOrNull() ?: it.numericScore)?.takeIf { score -> score in 0.0..100.0 } }
+
+private fun weightedGradeValue(grades: List<GradeItemUi>, value: (GradeItemUi) -> Double?): String {
     // 按北化官方规则：素质教育课程、两级制计分课程、体育课程不参与 GPA
     val graded = grades.filterNot { isGpaExcludedGrade(it) }.mapNotNull { grade ->
         val credit = grade.credits.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return@mapNotNull null
-        val point = effectiveGradePoint(grade) ?: return@mapNotNull null
+        val point = value(grade) ?: return@mapNotNull null
         credit to point
     }
     val credits = graded.sumOf { it.first }
@@ -598,13 +605,16 @@ private fun OverallGradesContent(
                 item {
                     Column(Modifier.moduleEntrance(1), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         GradeRefreshStatus(isLoading, error)
+                        val weightedScore = remember(grades) { weightedAverageScore(grades) }
                         SystemStatStrip(
                             items = listOf(
                                 "累计绩点" to stats.gpa.ifBlank { "--" },
+                                "加权平均分" to weightedScore,
                                 "已修学分" to stats.credits.ifBlank { "0" },
                                 "总课程" to stats.courseCount.toString()
                             )
                         )
+                        WeightedScoreNote()
                         GradeDistributionCard(stats = stats)
                     }
                 }
@@ -688,13 +698,16 @@ private fun SemesterGradesContent(
                     else -> {
                         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             GradeRefreshStatus(isLoading, error)
+                            val weightedScore = remember(grades) { weightedAverageScore(grades) }
                             SystemStatStrip(
                                 items = listOf(
                                     "平均绩点" to averageGpa,
+                                    "加权平均分" to weightedScore,
                                     "总学分" to String.format("%.1f", totalCredits),
                                     "课程数" to grades.size.toString()
                                 )
                             )
+                            WeightedScoreNote()
                             SystemSectionHeader(
                                 title = "课程明细",
                                 subtitle = null
@@ -711,6 +724,12 @@ private fun SemesterGradesContent(
             }
         }
     }
+}
+
+@Composable
+private fun WeightedScoreNote() {
+    Text("加权平均分按学分计算，仅计入参与绩点计算的百分制课程。",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable

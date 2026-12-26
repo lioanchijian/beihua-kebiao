@@ -13,7 +13,7 @@ class AcademicSessionReplacementTest {
         val server = MockWebServer()
         server.start()
         try {
-            val school = AcademicCoreTest.testSchool(server, AcademicSystem.QZ)
+            val school = AcademicCoreTest.testSchool(server, AcademicSystem.SOUTHSOFT)
             val store = AcademicSessionStore()
             val old = store.session(school.id, "a", school.fullBasePath)
             val http = AcademicHttpTransport(school, old)

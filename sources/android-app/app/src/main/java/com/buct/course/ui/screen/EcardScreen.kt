@@ -49,7 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.buct.course.data.account.AccountScope
-import com.buct.course.login.SidSessionVault
+import com.buct.course.toolbox.withJwSession
 import com.buct.course.manager.UserManager
 import com.buct.course.toolbox.ToolboxModules
 import com.buct.course.toolbox.ToolboxPreviewStore
@@ -222,17 +222,7 @@ fun EcardScreen(onBack: () -> Unit) {
         return withContext(Dispatchers.IO) {
             runCatching {
                 val client = JwNoticeClient()
-                val vault = SidSessionVault.current(context)
-                val cached = vault?.readCookies().orEmpty()
-                if (cached.isNotBlank()) client.importSidPortalCookies(cached)
-                val reused = cached.isNotBlank() &&
-                    runCatching { client.authenticateWithSso() }.getOrDefault(false)
-                if (!reused) {
-                    client.loginWithSidCredentials(username, password.toCharArray()).getOrThrow()
-                    val cookies = client.exportSidPortalCookieHeader()
-                    if (cookies.isNotBlank()) vault?.saveCookies(cookies)
-                }
-                client.fetchStudentIdCard()
+                withJwSession(context, manager, client) { client.fetchStudentIdCard() }
             }.getOrNull()
         }
     }

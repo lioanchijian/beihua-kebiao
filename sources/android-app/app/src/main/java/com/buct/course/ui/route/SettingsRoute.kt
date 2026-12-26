@@ -141,6 +141,7 @@ fun SettingsRoute(
     var feedbackUnread by remember { mutableIntStateOf(0) }
     var showWidgetSettings by remember { mutableStateOf(false) }
     var showFriends by remember { mutableStateOf(false) }
+    var showAnnouncements by remember { mutableStateOf(false) }
     var widgetCount by remember {
         mutableIntStateOf(com.buct.course.ui.screen.listWidgetInstances(context).size)
     }
@@ -291,8 +292,11 @@ fun SettingsRoute(
         cookieUpdateFeedback = null
         val expected = UserManager.getInstance().sessionState.token
         com.buct.course.utils.SessionRepair.repair(context) { outcome ->
-            if (UserManager.getInstance().sessionState.isCurrent(expected)) {
-                cookieUpdateFeedback = expected to
+            val current = UserManager.getInstance().sessionState.token
+            if (current.accountStorageKey != expected.accountStorageKey) return@repair
+            // 成功后会话版本必定已经变化。旧版本失败的回调则不应覆盖新状态。
+            if (outcome.ok || current == expected) {
+                cookieUpdateFeedback = current to
                     if (outcome.ok) com.buct.course.ui.system.SymbolResult.Success
                     else com.buct.course.ui.system.SymbolResult.Failure
             }
@@ -305,7 +309,34 @@ fun SettingsRoute(
         }
     }
     
+    val alerts = com.buct.course.service.GradeAlerts
+    var gradeAlertsEnabled by remember(session.token.accountStorageKey) { mutableStateOf(alerts.enabled(context)) }
+    fun changeAlerts(value: Boolean) {
+        if (value && !androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            GlassToaster.show("请在系统设置中允许北化课表发送通知")
+            return
+        }
+        alerts.setEnabled(context, value)
+        gradeAlertsEnabled = value
+    }
+    val permission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) changeAlerts(true) else GlassToaster.show("未允许通知，新成绩提醒未开启")
+    }
+
     SettingsScreen(
+        gradeAlertsEnabled = gradeAlertsEnabled,
+        onGradeAlertsChange = { value ->
+            when {
+                isDemoMode -> GlassToaster.show("演示模式不检查成绩")
+                value && !onlineSyncEnabled -> GlassToaster.show("请先开启在线同步")
+                value && android.os.Build.VERSION.SDK_INT >= 33 &&
+                    androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED -> permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                else -> changeAlerts(value)
+            }
+        },
         studentName = studentName,
         studentId = deviceId,
         schoolName = schoolName,
@@ -366,6 +397,7 @@ fun SettingsRoute(
         onOnlineSyncChange = {
             onlineSyncEnabled = it
             com.buct.course.manager.SyncSettings.setEnabled(context, it)
+            alerts.reconcile(context.applicationContext)
             if (it) {
                 com.buct.course.ui.system.GlassToaster.show("在线同步已开启，进入课表/成绩页将自动下载最新数据")
             } else {
@@ -379,8 +411,15 @@ fun SettingsRoute(
         },
         widgetCount = widgetCount,
         onWidgetManage = { showWidgetSettings = true },
-        onFriendsClick = { showFriends = true }
+        onFriendsClick = { showFriends = true },
+        onAnnouncementsClick = { showAnnouncements = true }
     )
+
+    if (showAnnouncements) {
+        com.buct.course.ui.system.GlassSubpage(onDismiss = { showAnnouncements = false }) { close ->
+            com.buct.course.announcement.AnnouncementHistoryScreen(onBack = close)
+        }
+    }
 
     if (showFriends) {
         com.buct.course.ui.system.GlassSubpage(onDismiss = { showFriends = false }) { close ->
@@ -868,7 +907,7 @@ private fun QuotaStatusDialog(
             }
 
             Text(
-                text = "说明：同一设备可绑定不同学校的学生账号，不限制数量；切换账号会同步切换 Cookie 与本地账号上下文。",
+                text = "说明：同一设备可绑定北化本科生和研究生账号，不限制数量；切换账号会同步切换 Cookie 与本地账号上下文。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp

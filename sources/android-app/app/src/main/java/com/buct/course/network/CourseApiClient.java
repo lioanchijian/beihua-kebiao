@@ -72,86 +72,25 @@ public class CourseApiClient {
                                         }
                                         Response response = chain.proceed(request);
 
-                                        // 🌐 【高精度重定向检测】若原请求非登录相关，但响应 URL 变为登录相关，判定为 Cookie 过期重定向
-                                        String originalUrl = request.url().toString().toLowerCase();
-                                        String finalUrl = response.request().url().toString().toLowerCase();
-                                        boolean isOriginalLogin = originalUrl.contains("login") || originalUrl.contains("kaptcha");
-                                        boolean isFinalLogin = finalUrl.contains("login") || finalUrl.contains("slogin") 
-                                                || finalUrl.contains("cas/") || finalUrl.contains("oauth");
-                                        
-                                        if (!isOriginalLogin && isFinalLogin) {
-                                                Log.e(TAG, "🚨 [检测到重定向登录] Cookie 已过期! 原URL: " + originalUrl + " -> 最终URL: " + finalUrl);
-                                                if (appContext != null) {
+                                        // 教务可能用 302、HTTP 901、200 登录表单或 JSON 报告会话过期。
+                                        String path = request.url().encodedPath().toLowerCase(java.util.Locale.ROOT);
+                                        if (requestSession != null && !path.contains("login") && !path.contains("kaptcha")) {
+                                                String lastPath = response.request().url().encodedPath().toLowerCase(java.util.Locale.ROOT);
+                                                boolean redirected = !request.url().equals(response.request().url()) &&
+                                                        (lastPath.contains("login") || lastPath.contains("/cas/") || lastPath.contains("oauth"));
+                                                String type = response.header("Content-Type", "").toLowerCase(java.util.Locale.ROOT);
+                                                String preview = "";
+                                                if (!redirected && response.body() != null && (type.isEmpty() || type.contains("json") ||
+                                                        type.contains("text/") || type.contains("html"))) {
+                                                        try {
+                                                                preview = response.peekBody(type.contains("html") ? 262144 : 16385).string();
+                                                        } catch (IOException e) {
+                                                                response.close();
+                                                                throw e;
+                                                        }
+                                                }
+                                                if (redirected || SessionExpiredExceptionKt.isAcademicLoginResponse(response.code(), preview)) {
                                                         notifyCookieExpired(requestSession);
-                                                }
-                                        }
-
-                                        // 只处理成功返回的 HTML 类型响应
-                                        if (response.isSuccessful() && response.body() != null) {
-                                                okhttp3.MediaType contentType = response.body().contentType();
-                                                if (contentType != null
-                                                                && contentType.toString().contains("text/html")) {
-                                                        // ⏭ 跳过登录流程本身的请求（登录页/公钥/验证码返回表单或图片是正常行为）
-                                                        String _urlPath = response.request().url().encodedPath().toLowerCase();
-                                                        boolean _isLoginFlow = _urlPath.contains("login_slogin")
-                                                                || _urlPath.contains("login_getpublickey")
-                                                                || _urlPath.contains("kaptcha");
-                                                        if (!_isLoginFlow) {
-
-                                                        // 🔧 修改判定逻辑：引入“高精度反证法”防止误报
-                                                        // 1. 扩大检查范围：从 50KB 增加到 256KB，确保能搜到复杂成绩页中的姓名标签
-                                                        String bodyPreview = response.peekBody(1024 * 256).string();
-                                                        String currentUrl = response.request().url().toString();
-
-                                                        // 2. 核心判定规则：必须包含真实的登录表单特征（密码框 ID 等）
-                                                        boolean hasLoginForm = bodyPreview.contains("id=\"pwd\"") ||
-                                                                        (bodyPreview.contains("name=\"mm\"")
-                                                                                        && bodyPreview.contains(
-                                                                                                        "name=\"yhm\""));
-
-                                                        // 这里的判定逻辑更严格：URL 包含 login_ 且包含“用户登录”文案，或包含真实的表单
-                                                        if (hasLoginForm || (currentUrl.contains("login_")
-                                                                        && bodyPreview.contains("用户登录"))) {
-                                                                // 3. 🚨 重点：尝试解析姓名作为“生存证明”
-                                                                // 只要能解析出姓名，说明绝对是误判（正方系统某些成绩页会混入登录代码）
-                                                                String possibleName = com.buct.course.utils.CourseParser
-                                                                                .parseStudentName(bodyPreview);
-                                                                boolean isActuallyLoggedIn = possibleName != null
-                                                                                && !possibleName.isEmpty();
-
-                                                                if (!isActuallyLoggedIn) {
-                                                                        Log.e(TAG, "🚨 [确认失效] 拦截器确认 Cookie 已过期! URL: "
-                                                                                        + currentUrl);
-                                                                        if (appContext != null) {
-                                                                                notifyCookieExpired(requestSession);
-                                                                        }
-                                                                } else {
-                                                                        Log.d(TAG, "🔍 [拦截误报] 虽然包含登录特征，但成功解析到姓名 ["
-                                                                                        + possibleName + "]，判定为业务数据页");
-                                                                }
-                                                        }
-                                                        }
-                                                }
-                                        }
-                                        // JSON 响应过期检测：部分正方系统 Cookie 过期返回 JSON 错误
-                                        if (response.isSuccessful() && response.body() != null) {
-                                                okhttp3.MediaType _ct = response.body().contentType();
-                                                if (_ct != null
-                                                                && (_ct.toString().contains("application/json")
-                                                                || _ct.toString().contains("text/json"))) {
-                                                        String _jp = response.request().url().encodedPath().toLowerCase();
-                                                        if (!_jp.contains("login_slogin")) {
-                                                                String _jb = response.peekBody(2048).string();
-                                                                if (_jb.contains("\"notLogin\"")
-                                                                        || _jb.contains("\"sessionExpired\"")
-                                                                        || _jb.contains("\"\u672a\u767b\u5f55\"")
-                                                                        || (_jb.contains("\"code\"") && _jb.contains("\"401\""))) {
-                                                                        Log.e(TAG, "[Cookie\u8fc7\u671f] JSON\u68c0\u6d4b\u5230\u672a\u767b\u5f55: " + response.request().url());
-                                                                        if (appContext != null) {
-                                                                                notifyCookieExpired(requestSession);
-                                                                        }
-                                                                }
-                                                        }
                                                 }
                                         }
                                         return response;
@@ -289,7 +228,6 @@ public class CourseApiClient {
         public void clearDisplayParamsCache() {
                 String prefix = getCurrentAccountStorageKeySafely() + "::";
                 displayParamsCache.keySet().removeIf(key -> key.startsWith(prefix));
-                Log.d(TAG, "Cleared display params cache for account=" + getCurrentAccountStorageKeySafely());
         }
 
         public void clearCookies() {
@@ -299,7 +237,6 @@ public class CourseApiClient {
         public void clearCookies(String accountStorageKey) {
                 String normalizedAccountKey = normalizeAccountStorageKey(accountStorageKey);
                 cookieJar.clearAccount(normalizedAccountKey);
-                Log.d(TAG, "Cleared cookies for account=" + normalizedAccountKey);
         }
 
         // 设置原始 Cookie 字符串 (e.g., "ASP.NET_SessionId=xyz; JSESSIONID=abc")
@@ -340,9 +277,7 @@ public class CourseApiClient {
                                                         .path("/")
                                                         .build();
                                         cookieJar.addCookie(url, cookie, normalizedAccountKey);
-                                        Log.d(TAG, "Added cookie: " + name + "=<redacted>");
                                 } catch (Exception e) {
-                                        Log.w(TAG, "Skipped invalid cookie: " + name + " - " + e.getMessage());
                                 }
                         }
                 }
@@ -722,25 +657,28 @@ public class CourseApiClient {
         }
 
         // 获取课表 (POST with xnm/xqm params)
-        public void fetchSchedule(SchoolConfig school, String postBody, Callback callback) {
+        public Call fetchSchedule(SchoolConfig school, String postBody, Callback callback) {
                 String url = school.getScheduleUrl();
                 Log.d(TAG, "Fetching schedule from: " + url);
                 Log.d(TAG, "Schedule POST body: " + postBody);
 
                 Request request = createRequestBuilder(school)
                                 .url(url)
+                                .header("Cache-Control", "no-cache")
                                 .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
                                 .header("X-Requested-With", "XMLHttpRequest")
                                 .post(okhttp3.RequestBody.create(postBody,
                                                 okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
                                 .build();
-                client.newCall(request).enqueue(sessionBound(callback));
+                Call call = client.newCall(request);
+                call.enqueue(sessionBound(callback));
+                return call;
         }
 
         // 查询空闲教室 (北化 N2155 / cdjy_cxKxcdlb)
-        public void fetchEmptyClassrooms(SchoolConfig school, String xnm, String xqm,
+        public Call fetchEmptyClassrooms(SchoolConfig school, String xnm, String xqm,
                                          int campusId, int week, int day, int period,
-                                         Callback callback) {
+                                         int page, Callback callback) {
                 String url = school.getFullBasePath()
                                 + "/cdjy/cdjy_cxKxcdlb.html?doType=query&gnmkdm=N2155";
                 int zcd = week >= 1 && week <= 31 ? (1 << (week - 1)) : 0;
@@ -752,7 +690,7 @@ public class CourseApiClient {
                                 + "&jyfs=0&cdjylx=&zysx=&sflb=&hbsl=&bbsl=&sfyzz=&sfjtjs=&tjsl="
                                 + "&tymbsl=&yczb=&zws=&sfbhkc=&kszws1="
                                 + "&zcd=" + zcd + "&xqj=" + day + "&jcd=" + jcd
-                                + "&queryModel.showCount=5000&queryModel.currentPage=1"
+                                + "&queryModel.showCount=5000&queryModel.currentPage=" + page
                                 + "&queryModel.sortName=cdbh&queryModel.sortOrder=asc"
                                 + "&time=" + System.currentTimeMillis();
                 Log.d(TAG, "Fetching empty classrooms from: " + url);
@@ -766,11 +704,13 @@ public class CourseApiClient {
                                 .post(okhttp3.RequestBody.create(postBody,
                                                 okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
                                 .build();
-                client.newCall(request).enqueue(sessionBound(callback));
+                Call call = client.newCall(request);
+                call.enqueue(sessionBound(callback));
+                return call;
         }
 
         // 读取“全校课表查询”页面，解析页面内的 func_widget_guid（N219933）
-        public void fetchSchoolTimetablePage(SchoolConfig school, Callback callback) {
+        public Call fetchSchoolTimetablePage(SchoolConfig school, Callback callback) {
                 String url = school.getFullBasePath()
                                 + "/design/viewFunc_cxDesignFuncPageIndex.html?gnmkdm=N219933&layout=default";
                 Log.d(TAG, "Fetching school timetable page from: " + url);
@@ -780,18 +720,20 @@ public class CourseApiClient {
                                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                                 .get()
                                 .build();
-                client.newCall(request).enqueue(sessionBound(callback));
+                Call call = client.newCall(request);
+                call.enqueue(sessionBound(callback));
+                return call;
         }
 
         // 读取“全校课表查询”的 jqGrid 数据接口（N219933）
-        public void fetchSchoolTimetableData(SchoolConfig school, String xnm, String xqm,
-                                             String widgetGuid, Callback callback) {
+        public Call fetchSchoolTimetableData(SchoolConfig school, String xnm, String xqm,
+                                             String widgetGuid, int page, Callback callback) {
                 String url = school.getFullBasePath()
                                 + "/design/funcData_cxFuncDataList.html?func_widget_guid=" + widgetGuid;
                 String postBody = "xnm=" + (xnm == null ? "" : xnm)
                                 + "&xqm=" + (xqm == null ? "" : xqm)
                                 + "&kkbm_id=&kc=&js=&kclb=&kcxz=&kcgs="
-                                + "&queryModel.showCount=5000&queryModel.currentPage=1"
+                                + "&queryModel.showCount=5000&queryModel.currentPage=" + page
                                 + "&queryModel.sortName=&queryModel.sortOrder=asc"
                                 + "&time=" + System.currentTimeMillis();
                 Log.d(TAG, "Fetching school timetable data from: " + url);
@@ -804,11 +746,13 @@ public class CourseApiClient {
                                 .post(okhttp3.RequestBody.create(postBody,
                                                 okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
                                 .build();
-                client.newCall(request).enqueue(sessionBound(callback));
+                Call call = client.newCall(request);
+                call.enqueue(sessionBound(callback));
+                return call;
         }
 
         // 获取成绩 (单学期)
-        public void fetchGrades(SchoolConfig school, String semester, Callback callback) {
+        public Call fetchGrades(SchoolConfig school, String semester, Callback callback) {
                 String[] params = school.parseSemester(semester);
                 String url = school.getFullBasePath() + school.gradesPath
                                 + "?doType=query&gnmkdm=" + school.gradeGnmkdm;
@@ -824,7 +768,9 @@ public class CourseApiClient {
                                 .post(okhttp3.RequestBody.create(postBody,
                                                 okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
                                 .build();
-                client.newCall(request).enqueue(sessionBound(callback));
+                Call call = client.newCall(request);
+                call.enqueue(sessionBound(callback));
+                return call;
         }
 
         public void fetchGradeDetails(SchoolConfig school, String semester, String jobId, Callback callback) {
@@ -973,7 +919,6 @@ public class CourseApiClient {
 
         // 旧的接口 - 兼容性 (已弃用)
         public void fetchCourses(String baseUrl, String studentId, String name, Callback callback) {
-                Log.d(TAG, "Fetching courses for: " + studentId);
                 Request request = accountAwareRequestBuilder()
                                 .url(baseUrl + "/jwglxt/xsxk/zzxkyzb_cxZzxkYzbIndex.html?gnmkdm=N253512")
                                 .header("User-Agent", "Mozilla/5.0")

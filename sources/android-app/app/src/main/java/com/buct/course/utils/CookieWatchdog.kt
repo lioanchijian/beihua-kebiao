@@ -53,7 +53,7 @@ object CookieWatchdog {
 
     private fun recover(token: SessionToken, runId: Long): Unit {
         val ctx = context ?: return
-        if (SessionRenewer.canRenew()) {
+        if (SessionRenewer.canRenew() && !SessionRenewer.recentlyRenewed(token, 15_000L)) {
             SessionRenewer.request(token) { result ->
                 if (loop.isActive(runId)) when (result) {
                     is SessionRecoveryResult.Recovered -> {
@@ -97,8 +97,7 @@ object CookieWatchdog {
                 val expired = response.use {
                     runCatching {
                         val html = it.body?.string().orEmpty()
-                        html.contains("用户登录") || html.contains("登 录") || html.contains("slogin.html") ||
-                            html.contains("notLogin") || html.contains("name=\"yhm\"")
+                        com.buct.course.network.isAcademicLoginResponse(it.code, html)
                     }.getOrDefault(false)
                 }
                 onMain { complete(expired) }

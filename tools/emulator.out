@@ -1,6 +1,6 @@
 INFO         | Android emulator version 37.1.11.0 (build_id 15917651) (CL:N/A)
 INFO         | Graphics backend: gfxstream
-INFO         | Found systemPath C:\Users\li151\AppData\Local\Android\Sdk\system-images\android-34\google_apis\x86_64\
+INFO         | Found systemPath C:\Users\<user>\AppData\Local\Android\Sdk\system-images\android-34\google_apis\x86_64\
 INFO         | Increasing RAM size to 2560MB
 INFO         | IPv4 server found: 202.4.130.101
 INFO         | Ignore IPv6 address: b0aa:5adc:2:0:b0aa:5adc:2:0
@@ -48,10 +48,10 @@ INFO         | GPU #1
 
 INFO         | Disabling implicit Vulkan layers to avoid compatibility issues. Set VK_LOADER_LAYERS_DISABLE manually to disable this behavior.
 INFO         | initIcdPaths: ICD set to 'swiftshader', using Swiftshader ICD
-INFO         | Setting ICD filenames for the loader = C:\Users\li151\AppData\Local\Android\Sdk\emulator\lib64\vulkan\vk_swiftshader_icd.json
-INFO         | SharedLibrary::open for [C:\Users\li151\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\lib64\vulkan\vulkan-1.dll]
-INFO         | SharedLibrary::open for [C:\Users\li151\AppData\Local\Android\Sdk\emulator\lib64\vulkan\vulkan-1.dll]
-INFO         | Added library: C:\Users\li151\AppData\Local\Android\Sdk\emulator\lib64\vulkan\vulkan-1.dll
+INFO         | Setting ICD filenames for the loader = C:\Users\<user>\AppData\Local\Android\Sdk\emulator\lib64\vulkan\vk_swiftshader_icd.json
+INFO         | SharedLibrary::open for [C:\Users\<user>\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\lib64\vulkan\vulkan-1.dll]
+INFO         | SharedLibrary::open for [C:\Users\<user>\AppData\Local\Android\Sdk\emulator\lib64\vulkan\vulkan-1.dll]
+INFO         | Added library: C:\Users\<user>\AppData\Local\Android\Sdk\emulator\lib64\vulkan\vulkan-1.dll
 INFO         | Selecting Vulkan device: SwiftShader Device (LLVM 10.0.0), Version: 1.2.0
 INFO         | Using Vulkan externalMemoryMode: HostAllocation for VkEmulation
 INFO         | Initializing VkEmulation features:
@@ -109,11 +109,11 @@ WHPX on Windows 10.0.26300 detected.
 Windows Hypervisor Platform accelerator is operational
 INFO         | Monitoring duration of emulator setup.
 WARNING      | The emulator now requires a signed jwt token for gRPC access! Use the -grpc flag if you really want an open unprotected grpc port
-INFO         | Using security allow list from: C:\Users\li151\AppData\Local\Android\Sdk\emulator\lib\emulator_access.json
-INFO         | The active JSON Web Key Sets can be found here: C:\Users\li151\AppData\Local\Temp\avd\running\23624\jwks\bc478f1c-b918-4f47-91ea-91624cb2714e\active.jwk
-INFO         | Scanning C:\Users\li151\AppData\Local\Temp\avd\running\23624\jwks\bc478f1c-b918-4f47-91ea-91624cb2714e for jwk keys.
+INFO         | Using security allow list from: C:\Users\<user>\AppData\Local\Android\Sdk\emulator\lib\emulator_access.json
+INFO         | The active JSON Web Key Sets can be found here: C:\Users\<user>\AppData\Local\Temp\avd\running\23624\jwks\bc478f1c-b918-4f47-91ea-91624cb2714e\active.jwk
+INFO         | Scanning C:\Users\<user>\AppData\Local\Temp\avd\running\23624\jwks\bc478f1c-b918-4f47-91ea-91624cb2714e for jwk keys.
 INFO         | Started GRPC server at 127.0.0.1:8554, security: Local, auth: +token
-INFO         | Advertising in: C:\Users\li151\AppData\Local\Temp\avd\running\pid_23624.ini
+INFO         | Advertising in: C:\Users\<user>\AppData\Local\Temp\avd\running\pid_23624.ini
 INFO         | Successfully initialized netsim WiFi
 INFO         | Activated packet streamer for bluetooth emulation
 INFO         | Setting display: 0 configuration to: 1080x2400, dpi: 420x420 

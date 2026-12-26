@@ -42,7 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.buct.course.login.SidSessionVault
+import com.buct.course.toolbox.withJwSession
 import com.buct.course.manager.UserManager
 import com.buct.course.toolbox.ToolboxPreviewStore
 import com.buct.course.toolbox.jwnotice.JwAnnouncementDetail
@@ -86,23 +86,7 @@ fun JwNoticeScreen(onBack: () -> Unit) {
         loading = true
         error = null
         runCatching {
-            withContext(Dispatchers.IO) {
-                val vault = SidSessionVault.current(context)
-                val cachedCookies = vault?.readCookies().orEmpty()
-                if (cachedCookies.isNotBlank()) {
-                    client.importSidPortalCookies(cachedCookies)
-                }
-                val reused = cachedCookies.isNotBlank() && runCatching { client.authenticateWithSso() }.getOrDefault(false)
-                if (!reused) {
-                    val username = manager.studentId.ifBlank { manager.username }
-                    val password = manager.accountPassword
-                    if (username.isBlank() || password.isNullOrEmpty()) {
-                        throw IllegalStateException("当前账号没有保存教务密码，请先在设置里重新登录")
-                    }
-                    client.loginWithSidCredentials(username, password.toCharArray()).getOrThrow()
-                    val cookies = client.exportSidPortalCookieHeader()
-                    if (cookies.isNotBlank()) vault?.saveCookies(cookies)
-                }
+            withJwSession(context, manager, client) {
                 client.fetchFullSnapshot(reminderPageSize = 30, announcementPageSize = 25)
             }
         }.onSuccess { snapshot = it }

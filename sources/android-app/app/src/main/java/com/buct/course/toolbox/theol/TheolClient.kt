@@ -142,6 +142,10 @@ class TheolClient {
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
 
+    // 与其他工具箱模块共享的仅是统一认证域，MEOL 的 JSESSIONID 留在本客户端。
+    fun importSidPortalCookies(raw: String) = importCookies("sidportal.buct.edu.cn", raw)
+    fun exportSidPortalCookieHeader(): String = exportCookieHeader("sidportal.buct.edu.cn")
+
     /** 从持久化存储注入历史 Cookie（MEOL 的 JSESSIONID 默认作用域为 /meol，避免与根路径冲突） */
     fun importCookies(host: String, cookieHeader: String) {
         val pathForHost = if (host.equals("course.buct.edu.cn", ignoreCase = true)) "/meol" else "/"
@@ -160,6 +164,7 @@ class TheolClient {
                 .value(value)
                 .domain(domain)
                 .path(path)
+                .secure()
                 .expiresAt(Long.MAX_VALUE)
                 .build()
         }

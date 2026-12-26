@@ -252,8 +252,14 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
     val startupPagePreferences = remember(context) { StartupPagePreferences.from(context) }
     // 底栏由用户配置决定：顺序可调、页面可隐藏（设置页永远保留）
     val navConfigRevision = com.buct.course.manager.BottomNavPreferences.revision
-    val items = remember(navConfigRevision) {
-        com.buct.course.manager.BottomNavPreferences.visiblePages().map { BottomNavItem.of(it) }
+    val openGrades = com.buct.course.schedule.CourseReminderNavigation.openGrades
+    val gradesRevision = com.buct.course.schedule.CourseReminderNavigation.gradesRevision
+    var temporaryGrades by rememberSaveable { mutableStateOf(false) }
+    val items = remember(navConfigRevision, openGrades || temporaryGrades) {
+        val configured = com.buct.course.manager.BottomNavPreferences.visiblePages().map { BottomNavItem.of(it) }
+        // 用户已隐藏成绩时，仅为这次通知临时显示，离开即恢复原配置。
+        if ((openGrades || temporaryGrades) && BottomNavItem.Grades !in configured)
+            configured + BottomNavItem.Grades else configured
     }
     
     val hasStarred = prefs.getBoolean("has_starred", false)
@@ -261,6 +267,14 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
     val shouldShowStarDialog = false
     var showStarDialog by rememberSaveable { mutableStateOf(false) }
     var startupOverlaysReady by remember { mutableStateOf(false) }
+    var announcementQueue by remember { mutableStateOf<List<com.buct.course.announcement.AnnouncementManager.Announcement>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        if (!isDemoMode) {
+            announcementQueue = runCatching {
+                com.buct.course.announcement.AnnouncementManager.fetchUnreadAnnouncements(context)
+            }.getOrDefault(emptyList())
+        }
+    }
 
     val sessionStore = UserManager.getInstance().sessionState
     val session by sessionStore.state.collectAsState()
@@ -271,7 +285,7 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
     // Resolve before creating the motion state so the first frame is already on the chosen page.
     var selectedTab by remember(pageData) {
         pageData.state("navigation.tab") {
-            val startupPage = startupPagePreferences.read()
+            val startupPage = if (openGrades) StartupPage.Grades else startupPagePreferences.read()
             items.indexOfFirst { it.page == startupPage }.coerceAtLeast(0)
         }
     }
@@ -291,6 +305,15 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
         }
         previousNavItems = items
     }
+    LaunchedEffect(openGrades, items, selectedTab) {
+        if (openGrades) {
+            temporaryGrades = StartupPage.Grades !in com.buct.course.manager.BottomNavPreferences.visiblePages()
+            selectedTab = items.indexOfFirst { it.page == StartupPage.Grades }.coerceAtLeast(0)
+            com.buct.course.schedule.CourseReminderNavigation.consumeGrades()
+        } else if (items.getOrNull(selectedTab)?.page != StartupPage.Grades) {
+            temporaryGrades = false
+        }
+    }
     val reminderRequest = com.buct.course.schedule.CourseReminderNavigation.requestedId
     LaunchedEffect(reminderRequest, currentAccountStorageKey) {
         if (reminderRequest != null) {
@@ -307,8 +330,9 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
     val density = LocalDensity.current
     val pageTravelPx = with(density) { 8.dp.roundToPx() }
     val recovery by SessionRenewer.state.collectAsState()
-    val isTokenExpired = session.expired && recovery.token == session.token && recovery.phase == RecoveryPhase.NeedsLogin
-    val isRecovering = session.expired && !isTokenExpired
+    val onlineSync = com.buct.course.manager.SyncSettings.enabled(context)
+    val isRecovering = session.expired && recovery.token == session.token && recovery.phase == RecoveryPhase.Restoring
+    val isTokenExpired = session.expired && onlineSync && !isRecovering
     val noticeModel: SessionNoticeViewModel = viewModel()
     val sessionNotice by noticeModel.notices.state.collectAsState()
     var foreground by remember { mutableStateOf(fragmentActivity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -385,13 +409,14 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
         if (shouldShowStarDialog) showStarDialog = true
     }
 
-    LaunchedEffect(session.token, session.expired) {
+    LaunchedEffect(session.token, session.expired, onlineSync, foreground) {
         SessionRenewer.sessionChanged()
-        if (session.expired) SessionRenewer.request(session.token)
+        if (session.expired && foreground && !isDemoMode && onlineSync &&
+            !SessionRenewer.recentlyRenewed(session.token, 15_000L)) SessionRenewer.request(session.token)
     }
 
-    DisposableEffect(fragmentActivity, session.token, session.expired, foreground) {
-        if (foreground && !isDemoMode && UserManager.getInstance().currentSchool != null && !session.expired) {
+    DisposableEffect(fragmentActivity, session.token, session.expired, foreground, onlineSync) {
+        if (foreground && !isDemoMode && onlineSync && UserManager.getInstance().currentSchool != null && !session.expired) {
             com.buct.course.utils.CookieWatchdog.start(fragmentActivity)
         }
         onDispose {
@@ -572,7 +597,7 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
                                           StartupPage.Toolbox -> com.buct.course.ui.route.ToolboxRoute()
                                           StartupPage.Friends -> com.buct.course.ui.route.FriendsRoute()
                                           StartupPage.Schedule -> com.buct.course.ui.route.ScheduleRoute()
-                                          StartupPage.Grades -> com.buct.course.ui.route.GradesRoute()
+                                          StartupPage.Grades -> key(gradesRevision) { com.buct.course.ui.route.GradesRoute() }
                                           StartupPage.Settings -> com.buct.course.ui.route.SettingsRoute()
                                       }
                                   }
@@ -654,6 +679,16 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
                     modifier = Modifier
                         .matchParentSize()
                         .debugPiracyWatermark(true)
+                )
+            }
+
+            announcementQueue.firstOrNull()?.let { announcement ->
+                com.buct.course.announcement.AnnouncementDialog(
+                    announcement = announcement,
+                    onDismiss = {
+                        com.buct.course.announcement.AnnouncementManager.markAsRead(context, announcement.id)
+                        announcementQueue = announcementQueue.drop(1)
+                    }
                 )
             }
 

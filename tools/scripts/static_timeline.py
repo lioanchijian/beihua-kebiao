@@ -1,6 +1,6 @@
 ﻿import json,io,html
-p=r'D:\lwh\site\index.html'
-items=json.load(open(r'D:\lwh\site\assets\changelog.json',encoding='utf-8'))
+p=r'<项目目录>\site\index.html'
+items=json.load(open(r'<项目目录>\site\assets\changelog.json',encoding='utf-8'))
 parts=[]
 for i,item in enumerate(items):
     marker='<div class="timeline-badge">最新</div>' if i==0 else '<div class="timeline-dot"></div>'

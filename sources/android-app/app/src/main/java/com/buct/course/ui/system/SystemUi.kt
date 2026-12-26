@@ -577,7 +577,7 @@ fun SystemStatStrip(
 ) {
     Row(
         modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (items.size > 3) 8.dp else 16.dp)
     ) {
         items.forEach { (label, value) ->
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

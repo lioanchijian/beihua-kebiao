@@ -104,7 +104,10 @@ fun EmptyClassroomDialog(
     val school = remember { UserManager.getInstance().currentSchool }
     val context = LocalContext.current
     var viewMode by remember { mutableStateOf(EmptyClassroomView.LIST) }
-    var campusId by remember { mutableIntStateOf(2) }
+    val sessions = UserManager.getInstance().sessionState
+    val session by sessions.state.collectAsState()
+    val online = com.buct.course.manager.SyncSettings.enabled(context)
+    var campusId by remember { mutableIntStateOf(initialCampusId) }
     var selectedBuilding by remember { mutableStateOf("全部") }
     var selectedFloor by remember { mutableStateOf("全部") }
     var classrooms by remember { mutableStateOf<List<EmptyClassroom>>(emptyList()) }
@@ -114,7 +117,7 @@ fun EmptyClassroomDialog(
     var repairing by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     var localFallback by remember {
-        mutableStateOf(school == null || school.id == "buct_yjs")
+        mutableStateOf(!online || school == null || school.id == "buct_yjs")
     }
     var fallbackReason by remember { mutableStateOf("") }
     var localData by remember { mutableStateOf<LocalEmptyClassroomData?>(null) }
@@ -142,8 +145,8 @@ fun EmptyClassroomDialog(
         }
     }
 
-    LaunchedEffect(refreshNonce) {
-        if (refreshNonce == 0) return@LaunchedEffect
+    LaunchedEffect(refreshNonce, session.token) {
+        if (!online || refreshNonce == 0) return@LaunchedEffect
         val currentSchool = school ?: return@LaunchedEffect
         if (currentSchool.id == "buct_yjs") return@LaunchedEffect
         refreshing = true
@@ -180,7 +183,7 @@ fun EmptyClassroomDialog(
         selectedCell = null
     }
 
-    LaunchedEffect(school, semester, week, day, period, campusId, reload, localFallback) {
+    LaunchedEffect(school, semester, week, day, period, campusId, reload, localFallback, session.token) {
         if (localFallback) {
             loading = false
             return@LaunchedEffect
@@ -194,6 +197,9 @@ fun EmptyClassroomDialog(
         error = ""
         expiredCode = 0
         try {
+            val expected = session.token
+            SessionRepair.onPageEntry(context, expected)
+            if (!sessions.isCurrent(expected)) return@LaunchedEffect
             classrooms = EmptyClassroomApi.load(school, semester, week, day, period, campusId)
         } catch (e: CancellationException) {
             throw e
@@ -210,11 +216,15 @@ fun EmptyClassroomDialog(
     }
 
     val allLabel = "全部"
-    val buildings = remember(classrooms, localFallback, localData) {
+    val buildings = remember(classrooms, localFallback, localData, campusId) {
         if (localFallback) {
             localData?.buildings?.map { it.name }.orEmpty()
         } else {
-            classrooms.map { it.building.trim() }.filter { it.isNotBlank() }.distinct()
+            // 筛选项不随空闲数量消失。仅用于筛选，绝不拿快照补充实时空位。
+            val known = if (campusId == 2 || campusId == 0) {
+                localData?.buildings.orEmpty().map { it.name }.filter { it.startsWith("二教") || it.startsWith("一教") }
+            } else emptyList()
+            (classrooms.map { it.building.trim() } + known).filter { it.isNotBlank() }.distinct()
                 .sortedWith(compareBy<String> { buildingFilterRank(it) }.thenBy { it })
         }
     }
@@ -307,7 +317,7 @@ fun EmptyClassroomDialog(
                                 if (school?.id == "buct_yjs") "研究生默认使用内置 Excel 全校课表" else ""
                             },
                             refreshing = refreshing,
-                            onRefresh = if (school != null && school.id != "buct_yjs") {
+                            onRefresh = if (online && school != null && school.id != "buct_yjs") {
                                 { refreshNonce++ }
                             } else null
                         )
@@ -327,7 +337,7 @@ fun EmptyClassroomDialog(
                                 }
                             },
                             refreshing = refreshing,
-                            onRefresh = if (school != null && school.id != "buct_yjs") {
+                            onRefresh = if (online && school != null && school.id != "buct_yjs") {
                                 { refreshNonce++ }
                             } else null
                         )
@@ -621,7 +631,7 @@ private fun ListContent(
         }
         filteredClassrooms.isEmpty() -> Box(Modifier.fillMaxWidth().height(190.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("当前筛选条件下没有空闲教室", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("教务未返回符合条件的空教室，可切换课表查看占用情况", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = onClearFilters) { Text("清除筛选") }
             }
         }

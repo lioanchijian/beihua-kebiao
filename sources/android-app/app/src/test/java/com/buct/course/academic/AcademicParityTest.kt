@@ -9,7 +9,7 @@ import org.junit.Test
 class AcademicParityTest {
     private fun course(scope: String = "round-a", section: String = "section") = Course().apply {
         courseId = "course"; classId = section; name = "Course"; teacher = "Teacher"; time = "Monday"; location = "Room A"; credit = "2.0"
-        completeParams["academic_system"] = AcademicSystem.QZ.id
+        completeParams["academic_system"] = AcademicSystem.SOUTHSOFT.id
         completeParams["academic_scope_id"] = scope
         completeParams["academic_course_id"] = courseId
     }
@@ -69,9 +69,9 @@ class AcademicParityTest {
         catch (_: CancellationException) { }
     }
 
-    @Test fun supportNamesCoverFourSystemsAndPreserveLegacyNewZfMapping() {
-        assertEquals(setOf(AcademicSystem.ZF, AcademicSystem.ZF_OLD, AcademicSystem.QZ, AcademicSystem.QZ_OLD), AcademicCapabilities.systems.map { it.system }.toSet())
-        assertEquals("新正方", AcademicCapabilities.name("legacy_zf"))
-        assertTrue(AcademicCapabilities.ACCOUNT_LIMIT.contains("3"))
+    @Test fun onlyBuctSystemsAreAdvertised() {
+        assertEquals(setOf(AcademicSystem.LEGACY_ZF, AcademicSystem.SOUTHSOFT),
+            AcademicCapabilities.systems.map { it.system }.toSet())
+        assertEquals("北化本科教务", AcademicCapabilities.name("legacy_zf"))
     }
 }

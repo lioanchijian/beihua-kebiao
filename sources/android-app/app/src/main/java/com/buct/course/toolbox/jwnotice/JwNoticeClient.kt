@@ -5,8 +5,6 @@ import com.buct.course.login.BuctAesCrypto
 import com.buct.course.login.BuctDns
 import com.buct.course.login.BuctTlsTrustManager
 import com.buct.course.login.BuctWebVpn
-import com.buct.course.login.BuctWebVpnInterceptor
-import com.buct.course.login.BuctWebVpnNetworkInterceptor
 import com.buct.course.login.MatchingMemoryCookieJar
 import com.buct.course.toolbox.jwnotice.JwAnnouncementDetail
 import com.buct.course.toolbox.jwnotice.JwAnnouncementItem
@@ -34,20 +32,19 @@ class JwNoticeClient {
 
     @Volatile
     private var authenticated: Boolean = false
+    private var sharedAcademicSession = false
 
     private val httpClient: OkHttpClient by lazy {
         val trustManager = BuctTlsTrustManager()
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
-            .addInterceptor(BuctWebVpnInterceptor())
-            .addNetworkInterceptor(BuctWebVpnNetworkInterceptor())
             .followRedirects(false)
             .followSslRedirects(false)
             .sslSocketFactory(trustManager.sslSocketFactory(), trustManager)
             .dns(BuctDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
-            .build()
+            .build().let(BuctWebVpn::wrap)
     }
 
     companion object {
@@ -91,6 +88,7 @@ class JwNoticeClient {
     }
 
     fun importJwCookies(rawCookieHeader: String) {
+        sharedAcademicSession = true
         if (importCookiesForHost(
                 hostUrl = "$JW_BASE/jwglxt/".toHttpUrl(),
                 defaultDomain = "jwglxt.buct.edu.cn",
@@ -341,9 +339,9 @@ class JwNoticeClient {
 
     private fun executeJwRequest(
         buildRequest: () -> Request,
-        allowReauth: Boolean = true
+        allowReauth: Boolean = !sharedAcademicSession
     ): String {
-        if (!authenticated && !authenticateWithSso()) {
+        if (!authenticated && (sharedAcademicSession || !authenticateWithSso())) {
             throw JwAuthExpiredException()
         }
 
@@ -356,7 +354,7 @@ class JwNoticeClient {
                     loc.contains("cas", ignoreCase = true) ||
                     loc.isBlank())
 
-            if (resp.code == 401 || resp.code == 403 || isAuthRedirect) {
+            if (resp.code in setOf(401, 403, 901) || isAuthRedirect) {
                 authenticated = false
                 if (allowReauth && authenticateWithSso()) {
                     return executeJwRequest(buildRequest, allowReauth = false)
@@ -378,7 +376,7 @@ class JwNoticeClient {
                 throw IOException("教务系统请求失败（HTTP ${resp.code}）")
             }
 
-            if (JwNoticeParser.isJwLoginHtml(body)) {
+            if (com.buct.course.network.isAcademicLoginResponse(resp.code, body) || JwNoticeParser.isJwLoginHtml(body)) {
                 authenticated = false
                 if (allowReauth && authenticateWithSso()) {
                     return executeJwRequest(buildRequest, allowReauth = false)
@@ -517,6 +515,6 @@ class JwNoticeClient {
         return StudentIdCardFetcher.extract(html)
     }
 
-    private class JwAuthExpiredException : IOException("教务系统统一认证会话已过期，请重新登录")
+    internal class JwAuthExpiredException : IOException("教务系统统一认证会话已过期，请重新登录")
 }
 

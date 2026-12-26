@@ -58,7 +58,8 @@ internal class DemoUiDriver : AutoCloseable {
         app.startActivity(Intent(app, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         await("Demo activity did not resume") { main != null }
-        waitText("课程")
+        // 课程与抢课已移入工具箱。设置是唯一不可隐藏的底栏入口。
+        await("主界面底栏未加载", 30_000L) { hasText("设置") }
         SystemClock.sleep(1600)
     }
 
@@ -148,7 +149,7 @@ internal class DemoUiDriver : AutoCloseable {
     }
     fun navigate(text: String) {
         if (!hasText(text)) {
-            listOf("课程", "课表", "抢课", "成绩", "设置").firstOrNull(::hasText)?.let {
+            listOf("工具箱", "课表", "成绩", "设置").firstOrNull(::hasText)?.let {
                 click(it, bottomMost = true)
                 SystemClock.sleep(500)
             }

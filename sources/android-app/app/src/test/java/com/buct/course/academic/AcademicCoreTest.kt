@@ -11,34 +11,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AcademicCoreTest {
-    @Test fun oldSchoolJsonKeepsLegacyRouting() {
-        val school = SchoolConfig.fromJson(JSONObject("""{"id":"existing","domain":"jw.example.edu.cn"}"""))
-        assertEquals("legacy_zf", school.academicSystem)
-        assertFalse(AcademicGatewayFactory.supports(school))
-        school.academicSystem = "qz_old"
-        school.pageCharset = "GBK"
-        school.allowedAcademicHosts = arrayListOf("sso.example.edu.cn")
-        val restored = SchoolConfig.fromJson(school.toJson())
-        assertEquals("qz_old", restored.academicSystem)
-        assertEquals("GBK", restored.pageCharset)
-        assertEquals(school.allowedAcademicHosts, restored.allowedAcademicHosts)
-    }
-
-    @Test fun detectorDistinguishesFourLoginPagesAndRejectsGenericJsxsd() {
-        for ((fixtureName, expected) in mapOf("zf" to AcademicSystem.ZF, "zf_old" to AcademicSystem.ZF_OLD,
-            "qz" to AcademicSystem.QZ, "qz_old" to AcademicSystem.QZ_OLD)) {
-            assertEquals(expected, SystemDetector.classify(fixture("$fixtureName-login.html")))
-        }
-        assertNull(SystemDetector.classify("<a href='/jsxsd/'>Welcome</a>"))
-    }
-
-    @Test fun qzEncodingsDoNotMixTheirThreeDifferentInputs() {
-        assertEquals("dQ==%%%cA==%%%IA==", LoginEncoding.qzNew("u", "p", "unused", "000"))
-        assertEquals("uAB%CD%%p", LoginEncoding.qzOldShift("u", "p", "ABCD", "22000"))
-        assertEquals("dQ==%%%cA==", LoginEncoding.qzOldBase64("u", "p"))
-        assertEquals("u%%%p", LoginEncoding.qzOldShift("u", "p", "unused", "00000"))
-    }
-
     @Test fun cookiesMatchDomainPathSecureExpiryAndStayAccountScoped() {
         val store = AcademicSessionStore()
         val a = store.session("school", "a", "https://jw.example.edu.cn/jsxsd")
@@ -57,20 +29,11 @@ class AcademicCoreTest {
         assertTrue(a.cookies.loadForRequest(url).isEmpty())
     }
 
-    @Test fun aspNetPostIncludesOnlyClickedSubmitAndCheckedControls() {
-        val page = AcademicHtml.parse(fixture("zf_old-form.html"), "https://jw.example.edu.cn/xf_xsqxxxk.aspx")
-        val fields = AcademicHtml.formFields(page.selectFirst("form")!!, "Button1" to " Submit ")
-        assertTrue(fields.contains("__VIEWSTATE" to "fresh&state"))
-        assertTrue(fields.contains("Button1" to " Submit "))
-        assertFalse(fields.any { it.first == "Button2" || it.first == "row1" })
-        assertTrue(fields.contains("mode" to "2"))
-    }
-
     @Test fun redirectCookiesAreKeptButUnapprovedHostsAreNeverRequested() = runBlocking {
         val server = MockWebServer()
         server.start()
         try {
-            val school = testSchool(server, AcademicSystem.QZ)
+            val school = testSchool(server, AcademicSystem.SOUTHSOFT)
             val session = AcademicSessionStore().session(school.id, "a", school.fullBasePath)
             val http = AcademicHttpTransport(school, session)
             server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "/jsxsd/home")
@@ -89,7 +52,6 @@ class AcademicCoreTest {
     }
 
     companion object {
-        fun fixture(name: String): String = AcademicCoreTest::class.java.getResource("/academic/$name")!!.readText()
         fun testSchool(server: MockWebServer, system: AcademicSystem): SchoolConfig =
             SchoolConfig("test", "Test", server.url("/").host + ":" + server.url("/").port, "http").apply {
                 basePath = "/jsxsd"

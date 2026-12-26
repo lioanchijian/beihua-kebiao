@@ -27,6 +27,8 @@ object ToolboxPreviewStore {
             val root = JSONObject(raw)
             buildMap {
                 root.keys().forEach { moduleId ->
+                    // 校园网速览只从已核验的账号缓存生成，旧速览没有归属信息。
+                    if (moduleId == ToolboxModules.CAMPUS_NET) return@forEach
                     val item = root.optJSONObject(moduleId) ?: return@forEach
                     val primary = item.optString("primary").trim()
                     if (primary.isBlank()) return@forEach
@@ -51,6 +53,7 @@ object ToolboxPreviewStore {
         primary: String,
         secondary: String = ""
     ) {
+        if (moduleId == ToolboxModules.CAMPUS_NET) return
         val cleanPrimary = primary.trim().take(28)
         if (cleanPrimary.isBlank() || moduleId.isBlank()) return
         val all = readAll(context, accountKey).toMutableMap()

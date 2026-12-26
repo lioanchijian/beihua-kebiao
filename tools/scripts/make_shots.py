@@ -1,7 +1,7 @@
 ﻿from PIL import Image, ImageFilter
 import os
-src = 'D:/lwh'
-out = r'D:/lwh/site/assets/screenshots'
+src = '<截图目录>'
+out = r'<站点目录>/assets/screenshots'
 os.makedirs(out, exist_ok=True)
 
 def save(src_name, out_name, boxes=()):

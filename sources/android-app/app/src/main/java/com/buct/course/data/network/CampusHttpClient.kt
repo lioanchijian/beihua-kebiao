@@ -27,7 +27,7 @@ class CampusHttpClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
-        .build()
+        .build().let(com.buct.course.login.BuctWebVpn::wrap)
 
     fun newCall(request: Request): Call = client.newCall(request)
 

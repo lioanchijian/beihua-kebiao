@@ -76,10 +76,10 @@ fun TheolWebScreen(
                     context = context,
                     username = manager.studentId.ifBlank { manager.username },
                     password = manager.accountPassword,
-                    importCookies = { client.importCookies("course.buct.edu.cn", it) },
+                    importCookies = client::importSidPortalCookies,
                     authenticateWithSso = { client.ensureSessionActive(forceSso = false) },
                     loginWithSidCredentials = { user, chars -> client.loginWithCredentials(user, chars) },
-                    exportCookies = { client.exportCookieHeader("course.buct.edu.cn") },
+                    exportCookies = client::exportSidPortalCookieHeader,
                     fetch = {
                         // 先进入一次课程主页，让 MEOL 在当前 JSESSIONID 上记录课程上下文，
                         // 否则直接打开 write.jsp 只会显示只读的任务详情。

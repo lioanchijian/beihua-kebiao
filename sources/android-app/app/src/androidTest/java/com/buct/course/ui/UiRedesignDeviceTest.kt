@@ -129,7 +129,7 @@ class UiRedesignDeviceTest {
                         val handle = host.show({ open.value = false }, DialogPresentation.Bottom, sheet) {
                             CourseDetailContent(CourseDetailUiState(course, reminderEnabled = reminder.value,
                                 reminderDescription = if (reminder.value) "下次提醒：9月15日 09:45" else "开启后，在上课前通知你"),
-                                sheet, { host.dismiss() }, { reminder.value = it }, {}, {}, { edits++ }, {})
+                                sheet, { host.dismiss() }, { reminder.value = it }, {}, {}, {}, { edits++ }, {})
                         }
                         onDispose { host.dismiss(handle, false) }
                     }

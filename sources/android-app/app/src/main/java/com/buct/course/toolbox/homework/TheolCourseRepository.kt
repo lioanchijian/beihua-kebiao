@@ -47,10 +47,10 @@ class TheolCourseRepository(
                 context = context,
                 username = username,
                 password = password,
-                importCookies = { client.importCookies("course.buct.edu.cn", it) },
+                importCookies = client::importSidPortalCookies,
                 authenticateWithSso = { client.ensureSessionActive(forceSso = false) },
                 loginWithSidCredentials = { user, chars -> client.loginWithCredentials(user, chars) },
-                exportCookies = { client.exportCookieHeader("course.buct.edu.cn") }
+                exportCookies = client::exportSidPortalCookieHeader
             ) {
                 onProgress("正在读取北化在线课程目录…")
                 val catalog = client.fetchAllCatalogCourses()

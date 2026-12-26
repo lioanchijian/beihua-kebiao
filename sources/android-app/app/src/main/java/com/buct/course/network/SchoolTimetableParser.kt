@@ -25,8 +25,8 @@ object SchoolTimetableParser {
 
         items.forEach { item ->
             val times = item.timeText.split(';', '；').map { it.trim() }.filter { it.isNotEmpty() }
+            // 先按原下标配对再排除非教室，避免把另一时段的线上教学也算在实体教室。
             val locations = item.locationText.split(';', '；').map { it.trim() }
-                .filter { isRoomLocation(it) }
             if (times.isEmpty() || locations.isEmpty()) return@forEach
 
             val matches = times.mapNotNull { timePattern.matchEntire(it) }
@@ -39,11 +39,12 @@ object SchoolTimetableParser {
             }
 
             pairs.forEach { (match, location) ->
+                if (!isRoomLocation(location)) return@forEach
                 val day = dayMap[match.groupValues[1]] ?: return@forEach
                 val periods = parsePeriods(match.groupValues[2])
                 val weeks = parseWeeks(match.groupValues[3])
                 if (periods.isEmpty() || weeks.isEmpty()) return@forEach
-                val room = location.replace(Regex("""\s+"""), "")
+                val room = canonicalNorthRoom(location) ?: location.replace(Regex("""\s+"""), "")
                 val building = buildingOf(room)
                 if (building.isBlank()) return@forEach
                 periods.forEach { (start, end) ->
@@ -135,7 +136,8 @@ object SchoolTimetableParser {
     private fun isRoomLocation(name: String): Boolean {
         if (name.isBlank()) return false
         if (sportsWords.any { name.contains(it) }) return false
-        if (Regex("""^(一教|二教|实验楼)([A-Z]?)(阶)?-""").containsMatchIn(name)) return true
+        if (canonicalNorthRoom(name) != null) return true
+        if (Regex("""^实验楼([A-Z]?)(阶)?-""").containsMatchIn(name)) return true
         if (Regex("""^教\d+$""").matches(name)) return true
         if (Regex("""^科\d+$""").matches(name)) return true
         if (name.contains("微机室")) return true
@@ -147,15 +149,32 @@ object SchoolTimetableParser {
             name.startsWith("语言教学综合实验室")
     }
 
+    private val northBlock = Regex("""(一教|二教|第一教学楼|第二教学楼|教一|教二)\s*[-－]?\s*([ABCD]?)""", RegexOption.IGNORE_CASE)
+
+    private val northRoom = Regex(
+        """^(?:北区|北校区|昌平校区)?(一教|二教|第一教学楼|第二教学楼|教一|教二)[-－]?([A-D]?)(阶)?[-－]?(\d+.*)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun canonicalNorthRoom(name: String): String? {
+        val match = northRoom.matchEntire(name.replace(Regex("""\s+"""), "")) ?: return null
+        val (block, wing, hall, number) = match.destructured
+        return northBuilding(block, "") + wing.uppercase() + hall + "-" + number
+    }
+
+    internal fun northBuilding(name: String, fallback: String): String {
+        val room = northBlock.find(name)
+        val label = northBlock.find(fallback)
+        val match = room ?: label ?: return fallback
+        val second = "二" in match.groupValues[1]
+        val wing = match.groupValues[2].ifEmpty {
+            label?.takeIf { ("二" in it.groupValues[1]) == second }?.groupValues?.get(2).orEmpty()
+        }
+        return (if (second) "二教" else "一教") + wing.uppercase()
+    }
+
     private fun buildingOf(name: String): String = when {
-        name.startsWith("一教") -> {
-            val suffix = name.getOrNull(2)?.takeIf { it == 'A' || it == 'B' }?.toString().orEmpty()
-            "一教$suffix"
-        }
-        name.startsWith("二教") -> {
-            val suffix = name.getOrNull(2)?.takeIf { it == 'C' || it == 'D' }?.toString().orEmpty()
-            "二教$suffix"
-        }
+        name.startsWith("一教") || name.startsWith("二教") -> northBuilding(name, "")
         name.startsWith("实验楼") -> {
             val suffix = name.getOrNull(3)
                 ?.takeIf { it == 'A' || it == 'E' || it == 'F' || it == 'G' || it == 'H' }

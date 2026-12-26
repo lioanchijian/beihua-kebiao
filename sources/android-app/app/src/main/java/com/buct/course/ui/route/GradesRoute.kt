@@ -84,8 +84,10 @@ fun GradesRoute() {
             }
         }
         semesters = listOf("全部") + list
-        if (list.isNotEmpty() && currentSemester !in semesters) currentSemester = list.firstOrNull { it != "全部" } ?: "全部"
-        if (list.isNotEmpty() && examSemester !in semesters) examSemester = list.firstOrNull { it != "全部" } ?: "全部"
+        val current = com.buct.course.academic.AcademicStudyReader.calendarTerm().id.takeIf { it in list }
+            ?: list.firstOrNull() ?: "全部"
+        if (currentSemester !in semesters) currentSemester = current
+        if (examSemester !in semesters) examSemester = current
     }
 
     // Handlers
@@ -103,14 +105,11 @@ fun GradesRoute() {
         }
     }
 
-    fun isLoginPageHtml(html: String): Boolean {
-        return html.contains("用户登录") || html.contains("登 录") ||
-               html.contains("slogin.html") || html.contains("id=\"pwd\"") ||
-               html.contains("name=\"yhm\"") || html.contains("notLogin")
-    }
+    fun isLoginPageHtml(html: String) = com.buct.course.network.isAcademicLoginResponse(200, html)
 
     // "全部"通道：循环所有学期拉取 N305007 成绩并合并（与教务「成绩明细-学年/学期=全部」一致，仅保留有成绩课程）
     fun fetchAllSemestersGrades(school: SchoolConfig, onDone: (List<GradeItemUi>) -> Unit) {
+        val expected = sessions.token
         val sems = semesters.filter { it != "全部" }
         var semIdx = 0
         val merged = mutableListOf<GradeItemUi>()
@@ -122,8 +121,10 @@ fun GradesRoute() {
                 override fun onFailure(call: Call, e: IOException) { nextSemester() }
                 override fun onResponse(call: Call, response: Response) {
                     val json = response.body?.string() ?: ""
-                    if (isLoginPageHtml(json)) { nextSemester(); return }
-                    val items = GradesLogic.parseGradesJson(json).filter {
+                    if (!response.isSuccessful || !GradesLogic.validGradePayload(json)) { nextSemester(); return }
+                    val parsed = GradesLogic.parseGradesJson(json)
+                    com.buct.course.service.GradeAlerts.record(context, expected, semester, parsed)
+                    val items = parsed.filter {
                         val t = it.grade.trim(); t.isNotEmpty() && t != "--" && t != "null"
                     }
                     val y = semester.substringBefore("-")
@@ -229,18 +230,25 @@ fun GradesRoute() {
 
                 override fun onResponse(call: Call, response: Response) {
                     val json = response.body?.string() ?: ""
-                    Log.e("GradesRoute", "GRADE_RAW_800: " + json.take(800))
                     if (!requests.isCurrent(requestAccountKey)) return
 
                     // 检测Cookie过期
-                    if (isLoginPageHtml(json)) {
+                    if (com.buct.course.network.isAcademicLoginResponse(response.code, json)) {
                         runOnUiThreadForAccount(requestAccountKey) { semesterIsLoading = false }
                         CourseApiClient.getInstance().notifyCookieExpired(requestAccountKey.session)
                         return
                     }
 
+                    if (!response.isSuccessful || !GradesLogic.validGradePayload(json)) {
+                        runOnUiThreadForAccount(requestAccountKey) {
+                            semesterIsLoading = false
+                            GlassToaster.show("成绩响应无效，已保留原有记录")
+                        }
+                        return
+                    }
                     // 先从接口B解析基础成绩（含北化单行分项字段 pscj/qzcj/qmcj/sycj/sjcj）
                     val items = GradesLogic.parseGradesJson(json)
+                    com.buct.course.service.GradeAlerts.record(context, requestAccountKey.session, requestSemester, items)
 
                     if (items.isEmpty()) {
                         runOnUiThreadForAccount(requestAccountKey) {
@@ -252,7 +260,6 @@ fun GradesRoute() {
                         // 1) 先查 N305007 页面同款课程列表（行含 job_id），用于逐课查询分项
                         CourseApiClient.getInstance().fetchGradeCourseList(school, requestSemester, object : Callback {
                             override fun onFailure(call: Call, e: IOException) {
-                                Log.w("GradesRoute", "Course list fetch failed: ${e.message}")
                                 runOnUiThreadForAccount(requestAccountKey) {
                                     semesterIsLoading = false
                                     semesterGrades = items
@@ -263,7 +270,6 @@ fun GradesRoute() {
 
                             override fun onResponse(call: Call, response: Response) {
                                 val courseListJson = response.body?.string() ?: ""
-                                Log.e("GradesRoute", "COURSE_LIST_RAW: " + courseListJson.take(1200))
                                 if (!requests.isCurrent(requestAccountKey)) return
                                 val jobIdMap = GradesLogic.parseCourseJobIds(courseListJson)
 
@@ -290,14 +296,12 @@ fun GradesRoute() {
                                     }
                                     CourseApiClient.getInstance().fetchGradeDetails(school, requestSemester, jobId, object : Callback {
                                         override fun onFailure(call: Call, e: IOException) {
-                                            Log.w("GradesRoute", "Detail fetch failed for ${current.courseName}: ${e.message}")
                                             detailIndex++
                                             nextDetail()
                                         }
 
                                         override fun onResponse(call: Call, response: Response) {
                                             val detailJson = response.body?.string() ?: ""
-                                            Log.e("GradesRoute", "GRADE_DETAIL_RAW[$detailIndex]: " + detailJson.take(900))
                                             if (!requests.isCurrent(requestAccountKey)) return
                                             val comps = GradesLogic.parseComponentsXml(detailJson)
                                             if (comps.isNotEmpty()) {
@@ -323,7 +327,9 @@ fun GradesRoute() {
         semesterIsLoading = false
         // 在线同步开启时强制走网络（忽略 semesterLoaded 缓存），保证拿到官网最新成绩
         val forceRefresh = com.buct.course.manager.SyncSettings.enabled(context)
-        if (currentSemester.isNotEmpty() && (!semesterLoaded || forceRefresh)) loadSemesterGrades()
+        val expected = session.token
+        com.buct.course.utils.SessionRepair.onPageEntry(context, expected)
+        if (sessions.isCurrent(expected) && currentSemester.isNotEmpty() && (!semesterLoaded || forceRefresh)) loadSemesterGrades()
     }
 
     // Logic for Overall Grades
@@ -361,7 +367,6 @@ fun GradesRoute() {
                         cIdx++
                         val realJxb = jobIdMap[course.courseName]
                         if (realJxb.isNullOrBlank()) { nextCourse(); return }
-                        Log.d("GradesRoute", "OVERALL_REJXB: ${course.courseName} -> $realJxb ($semester)")
                         CourseApiClient.getInstance().fetchGradeDetails(school, semester, realJxb, object : Callback {
                             override fun onFailure(call: Call, e: java.io.IOException) { nextCourse() }
                             override fun onResponse(call: Call, response: Response) {
@@ -391,9 +396,6 @@ fun GradesRoute() {
         if (isDemoMode) return
         val targets = overallGrades.filter { it.detail.isBlank() && (it.jxbId.isNotBlank() || it.jobId.isNotBlank()) }
         Log.d("GradesRoute", "OVERALL_DETAIL: targets=${targets.size} all=${overallGrades.size}")
-        targets.forEach {
-            Log.d("GradesRoute", "OVERALL_DETAIL_ITEM: ${it.courseName} jxb='${it.jxbId}' job='${it.jobId}' year='${it.year}' term='${it.term}'")
-        }
         if (targets.isEmpty()) { fetchMissingJxbDetails(school); return }
         var idx = 0
         fun next() {
@@ -405,7 +407,6 @@ fun GradesRoute() {
             val year = item.year.toIntOrNull() ?: 2024
             val termLabel = when (item.term) { "12" -> "2"; "16" -> "3"; "2" -> "2"; "3" -> "3"; else -> "1" }
             val semester = "$year-${year + 1}-$termLabel"
-            Log.d("GradesRoute", "OVERALL_DETAIL_FETCH: ${item.courseName} jxb=$jid sem=$semester")
             CourseApiClient.getInstance().fetchGradeDetails(school, semester, jid, object : Callback {
                 override fun onFailure(call: Call, e: java.io.IOException) { next() }
                 override fun onResponse(call: Call, response: Response) {
@@ -698,8 +699,12 @@ fun GradesRoute() {
         examIsLoading = false
     }
     LaunchedEffect(currentTab, examSemester, session.token) {
-        if (currentTab == 1 && !overallLoaded) loadOverallGrades()
-        if (currentTab == 2 && !examsLoaded) loadExamSchedule()
+        val expected = session.token
+        com.buct.course.utils.SessionRepair.onPageEntry(context, expected)
+        if (!sessions.isCurrent(expected)) return@LaunchedEffect
+        val online = com.buct.course.manager.SyncSettings.enabled(context)
+        if (currentTab == 1 && (!overallLoaded || online)) loadOverallGrades()
+        if (currentTab == 2 && (!examsLoaded || online)) loadExamSchedule()
     }
 
     com.buct.course.ui.system.ReportPageContent(semesterGrades.isNotEmpty() || overallGrades.isNotEmpty() || examList.isNotEmpty())
@@ -915,7 +920,7 @@ private fun escapeCsv(value: String): String {
 }
 
 // Logic Object
-private object GradesLogic {
+internal object GradesLogic {
     /** 解析 N305007 课程列表响应：按课程名提取 jxb_id（页面用于逐课查分项） */
     fun parseCourseJobIds(json: String): Map<String, String> {
         val map = mutableMapOf<String, String>()
@@ -952,6 +957,15 @@ private object GradesLogic {
             return parts.distinct().joinToString(" | ")
         } catch (e: Exception) { return "" }
     }
+
+    fun validGradePayload(json: String): Boolean = runCatching {
+        if (json.trimStart().startsWith("[")) JSONArray(json) else {
+            val root = JSONObject(json)
+            if (!root.optBoolean("success", true) || root.optString("code") !in setOf("", "0", "200")) return false
+            root.getJSONArray("items")
+        }
+        true
+    }.getOrDefault(false)
 
     fun parseGradesJson(json: String): List<GradeItemUi> {
         val result = mutableListOf<GradeItemUi>()
@@ -1010,7 +1024,6 @@ private object GradesLogic {
 
                 val detailText = if (details.isNotEmpty()) details.joinToString(" | ")
                                  else singleRowComponents.joinToString(" | ")
-                Log.e("GradesRoute", "GRADE_DETAIL_FIRST: " + detailText)
 
                 val jxbId = first.optString("jxb_id", first.optString("JXB_ID", ""))
                     .ifEmpty { first.optString("kch_id", first.optString("KCH_ID", "")) }
@@ -1079,10 +1092,8 @@ private object GradesLogic {
             if (matchedKey != null) {
                 val records = detailGroupMap[matchedKey] ?: return@map grade
                 val detail = buildDetailString(records, grade.grade)
-                Log.d("GradesRoute", "mergeDetails: matched '${grade.courseName}' -> detail='$detail'")
                 if (detail.isNotEmpty()) grade.copy(detail = detail) else grade
             } else {
-                Log.d("GradesRoute", "mergeDetails: no match for '${grade.courseName}' (jxbId=${grade.jxbId})")
                 grade
             }
         }
@@ -1170,7 +1181,6 @@ private object GradesLogic {
 
             Log.d("GradesRoute", "parseDetailGroupMap: ${grouped.size} groups by jxb_id")
         } catch (e: Exception) {
-            Log.e("GradesRoute", "parseDetailGroupMap error: ${e.message}")
         }
         return grouped
     }

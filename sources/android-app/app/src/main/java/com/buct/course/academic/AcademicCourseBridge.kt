@@ -58,7 +58,6 @@ object AcademicCourseBridge {
 
     suspend fun listSections(school: SchoolConfig, accountStorageKey: String, course: Course, expected: SessionToken = UserManager.getInstance().sessionState.token): List<Course> {
         val adapter = prepareSession(school, accountStorageKey, expected)
-        if (school.academicType() in setOf(AcademicSystem.QZ, AcademicSystem.QZ_OLD)) return listOf(course)
         return adapter.inSession {
             // 课程行自带列表页快照的完整协议参数（kklxdm/xkkz_id/xklc 等），
             // 直接请求教学班即可。原先每次点击都要重走"入口页+Display+搜索定位"，

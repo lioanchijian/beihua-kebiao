@@ -26,8 +26,9 @@ class CourseApplication : Application() {
                 ?.firstOrNull { it.pid == android.os.Process.myPid() }?.processName
         }
         if (processName == packageName) {
-            com.buct.course.analytics.UsageStatsReporter.reportLaunch(this)
+            if (!BuildConfig.UI_PREVIEW && BuildConfig.BUILD_TYPE != "verify") com.buct.course.analytics.UsageStatsReporter.reportLaunch(this)
             com.buct.course.schedule.ScheduleReminderScheduler.get(this).start(this)
+            com.buct.course.service.GradeAlerts.start(this)
             // 自建考试的提醒：每次冷启动重排一遍，代价很小，能兜住漏掉的闹钟
             runCatching { com.buct.course.schedule.ExamReminderScheduler.reschedule(this) }
         }
@@ -49,6 +50,7 @@ class CourseApplication : Application() {
      */
     private fun configureWebVpn() {
         val app = applicationContext
+        BuctWebVpn.init(app)
         BuctWebVpn.configure(
             readSidCookies = { SidSessionVault.current(app)?.readCookies().orEmpty() },
             saveSidCookies = { raw -> SidSessionVault.current(app)?.saveCookies(raw) },
@@ -63,7 +65,8 @@ class CourseApplication : Application() {
                 }
             },
             readVpnTicket = { SidSessionVault.current(app)?.readVpnTicket().orEmpty() },
-            saveVpnTicket = { ticket -> SidSessionVault.current(app)?.saveVpnTicket(ticket) }
+            saveVpnTicket = { ticket -> SidSessionVault.current(app)?.saveVpnTicket(ticket) },
+            currentAccount = { UserManager.getInstance().currentAccountStorageKey }
         )
     }
 

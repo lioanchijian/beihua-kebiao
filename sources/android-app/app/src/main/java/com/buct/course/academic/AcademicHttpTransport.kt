@@ -84,6 +84,7 @@ class AcademicHttpTransport(
             if (ajax) builder.header("X-Requested-With", "XMLHttpRequest")
             if (referer != null) builder.header("Referer", referer)
             if (currentMethod == "POST") builder.post(body ?: FormBody.Builder().build()) else builder.get()
+            if (write) builder.tag(com.buct.course.login.NoVpnReplay::class.java, com.buct.course.login.NoVpnReplay)
             val request = builder.build()
             try {
                 execute(request).use {
@@ -161,6 +162,6 @@ class AcademicHttpTransport(
         private fun defaultClient(cookieJar: okhttp3.CookieJar) = OkHttpClient.Builder().cookieJar(cookieJar)
             .retryOnConnectionFailure(false)
             .followRedirects(false).followSslRedirects(false).connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
+            .readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build().let(com.buct.course.login.BuctWebVpn::wrap)
     }
 }

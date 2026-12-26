@@ -30,8 +30,6 @@ class AcademicPasswordLoginGateway(private val school: SchoolConfig) : PasswordL
         val requestScope = scope
         requestScope.launch {
             val result = loginResult {
-                if (school.academicSystem == AcademicSystem.AUTO.id && AcademicGatewayFactory.detect(school, key) == null)
-                    throw AcademicException(AcademicStatus.PAGE_CHANGED, "无法识别教务系统，请在学校配置中手动选择")
                 val created = AcademicGatewayFactory.create(school, key)
                 currentCoroutineContext().ensureActive()
                 adapter = created

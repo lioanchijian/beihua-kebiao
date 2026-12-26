@@ -7,8 +7,7 @@ import org.json.JSONObject
 /**
  * 财务查询结果的本地快照。
  *
- * 财务平台 cwmh 目前只能在校内直连（校外 WebVPN 网关会把 jump.aspx 重定向回登录页），
- * 所以校外/流量下先展示上次成功同步的数据，避免整页停在加载态。
+ * 查询过程中先展示上次成功同步的数据。直连或 WebVPN 查询完整成功后更新。
  */
 object FinanceCache {
 
@@ -16,7 +15,9 @@ object FinanceCache {
         val student: FinanceStudent?,
         val income: List<FinanceIncome>,
         val cost: List<FinanceCost>,
-        val savedAt: Long
+        val savedAt: Long,
+        // 仅用于本次在线查询，读取旧快照不证明网关可用。
+        val viaWebVpn: Boolean = false
     )
 
     private const val PREFS = "buct_finance_cache"
@@ -88,6 +89,11 @@ object FinanceCache {
         put("actualYuan", i.actualYuan)
         put("inputDate", i.inputDate)
         put("bankAccount", i.bankAccount)
+        put("summary", i.summary)
+        put("project", i.project)
+        put("department", i.department)
+        put("note", i.note)
+        put("voucherDate", i.voucherDate)
     }
 
     private fun readIncome(arr: JSONArray?): List<FinanceIncome> {
@@ -103,7 +109,12 @@ object FinanceCache {
                     taxYuan = o.optDouble("taxYuan"),
                     actualYuan = o.optDouble("actualYuan"),
                     inputDate = o.optString("inputDate"),
-                    bankAccount = o.optString("bankAccount")
+                    bankAccount = o.optString("bankAccount"),
+                    summary = o.optString("summary", ""),
+                    project = o.optString("project", ""),
+                    department = o.optString("department", ""),
+                    note = o.optString("note", ""),
+                    voucherDate = o.optString("voucherDate", "")
                 )
             }
         }

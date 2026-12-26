@@ -62,12 +62,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.Response
-import org.json.JSONArray
+import com.buct.course.network.academicSchedule
+import com.buct.course.network.SessionExpiredException
 import org.json.JSONObject
-import java.io.IOException
 import java.util.Calendar
 import com.buct.course.utils.ICalExporter
 
@@ -99,6 +96,36 @@ private object ScheduleRouteMemoryCache {
     fun put(accountKey: String, snapshot: ScheduleRouteSnapshot) {
         snapshots[accountKey] = snapshot
     }
+}
+
+/** 每次以当前教务快照为准，单独重建本地课程。调课、停课都不能从上次显示列表补回旧行。 */
+internal fun mergeScheduleCourses(
+    currentList: List<ScheduleCourseUi>,
+    customCourses: List<ScheduleSettingsManager.CustomCourse>,
+    overrides: Map<String, ScheduleSettingsManager.CourseOverride>,
+    courseColors: List<Color>
+): List<ScheduleCourseUi> {
+    val customUi = customCourses.map { cc ->
+        ScheduleCourseUi(
+            name = cc.name, teacher = cc.teacher, location = cc.location, day = cc.day,
+            startPeriod = cc.startPeriod, endPeriod = cc.endPeriod, weeks = cc.weeks,
+            color = courseColors[ScheduleIdentity.colorIndex("custom:${cc.id}", courseColors.size)], isCustom = true, customId = cc.id
+        )
+    }
+    val nonCustom = currentList.filter { !it.isCustom }.map { course ->
+        overrides[course.id]?.let { override ->
+            course.copy(
+                name = override.name,
+                teacher = override.teacher,
+                location = override.location,
+                day = override.day,
+                startPeriod = override.startPeriod,
+                endPeriod = override.endPeriod,
+                weeks = override.weeks
+            )
+        } ?: course
+    }
+    return nonCustom + customUi
 }
 
 @Composable
@@ -139,10 +166,6 @@ fun ScheduleRoute() {
     var hasInitializedRoute by remember(routeAccountKey) {
         mutableStateOf(restoredSnapshot != null)
     }
-    var skipFirstSemesterLoad by remember(routeAccountKey) {
-        mutableStateOf(restoredSnapshot != null)
-    }
-    
     // State
     var currentWeek by rememberSaveable(routeAccountKey) {
         mutableIntStateOf(restoredSnapshot?.currentWeek ?: 1)
@@ -153,8 +176,6 @@ fun ScheduleRoute() {
     var isLoading by remember { mutableStateOf(false) }
     var loadError by remember(routeAccountKey) { mutableStateOf("") }
     var studyLoadJob by remember(routeAccountKey) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var studyGeneration by remember(routeAccountKey) { mutableIntStateOf(0) }
-    var pendingForceRefreshAfterRenew by remember(routeAccountKey) { mutableStateOf(false) }
     var periodTimes by remember(routeAccountKey) {
         mutableStateOf(restoredSnapshot?.periodTimes ?: emptyList())
     }
@@ -176,10 +197,6 @@ fun ScheduleRoute() {
     var editingId by rememberSaveable(routeAccountKey) { mutableStateOf<String?>(null) }
     var editingOverrideId by rememberSaveable(routeAccountKey) { mutableStateOf<String?>(null) }
     var resolvedTermId by rememberSaveable(routeAccountKey) { mutableStateOf(restoredSnapshot?.termId.orEmpty()) }
-    // 「发送课表」要带学期号：学期变化时同步进共享缓存（parseSchedule 里那份可能早于赋值执行）
-    androidx.compose.runtime.LaunchedEffect(resolvedTermId) {
-        com.buct.course.social.ScheduleShareCache.termLabel = resolvedTermId
-    }
     var appliedCalendar by rememberSaveable(routeAccountKey) { mutableStateOf(restoredSnapshot?.appliedCalendar) }
     var notificationCourseJson by rememberSaveable(routeAccountKey) { mutableStateOf<String?>(null) }
     var settingsTermOverride by rememberSaveable(routeAccountKey) { mutableStateOf<String?>(null) }
@@ -259,43 +276,23 @@ fun ScheduleRoute() {
         )
     }
 
-    fun parseSchedule(json: String): List<ScheduleCourseUi>? = ScheduleJson.parse(json)?.map { entry ->
+    fun displaySchedule(entries: List<com.buct.course.schedule.NetworkScheduleCourse>) = entries.map { entry ->
         val c = entry.course
         ScheduleCourseUi(c.name, c.teacher, c.location, c.day, c.startPeriod, c.endPeriod, c.weeks,
             courseColors[ScheduleIdentity.colorIndex(c.id, courseColors.size)], sourceId = entry.sourceId, id = c.id)
-    }.also {
-        // 顺手留一份原始 JSON，好友页「发送课表」直接用，不必重新联网拉
-        if (it != null) {
-            com.buct.course.social.ScheduleShareCache.rawJson = json
-            com.buct.course.social.ScheduleShareCache.termLabel = resolvedTermId
-        }
     }
 
-    fun reloadCustomCourses(currentList: List<ScheduleCourseUi>): List<ScheduleCourseUi> {
-        val customCourses = settingsManager.getCustomCourses(routeAccountKey)
-        val customUi = customCourses.map { cc ->
-            ScheduleCourseUi(
-                name = cc.name, teacher = cc.teacher, location = cc.location, day = cc.day,
-                startPeriod = cc.startPeriod, endPeriod = cc.endPeriod, weeks = cc.weeks,
-                color = courseColors[ScheduleIdentity.colorIndex("custom:${cc.id}", courseColors.size)], isCustom = true, customId = cc.id
-            )
-        }
-        val overrides = settingsManager.getCourseOverrides(routeAccountKey)
-        val nonCustom = currentList.filter { !it.isCustom }.map { course ->
-            overrides[course.id]?.let { override ->
-                course.copy(
-                    name = override.name,
-                    teacher = override.teacher,
-                    location = override.location,
-                    day = override.day,
-                    startPeriod = override.startPeriod,
-                    endPeriod = override.endPeriod,
-                    weeks = override.weeks
-                )
-            } ?: course
-        }
-        return nonCustom + customUi
+    // 只在自己的响应确认仍有效时更新分享缓存，查看好友课表不能覆盖它。
+    fun ownSchedule(json: String, term: String, parsed: List<com.buct.course.schedule.NetworkScheduleCourse> =
+        requireNotNull(ScheduleJson.parse(json))): List<ScheduleCourseUi> {
+        com.buct.course.social.ScheduleShareCache.update(routeAccountKey, term, json)
+        return displaySchedule(parsed)
     }
+
+    fun reloadCustomCourses(currentList: List<ScheduleCourseUi>) = mergeScheduleCourses(
+        currentList, settingsManager.getCustomCourses(routeAccountKey),
+        settingsManager.getCourseOverrides(routeAccountKey), courseColors
+    )
 
     // ---- 朋友的课表：存在本机固定目录，切换账号面板里直接可选 ----
     val viewingFriendEntry = remember(viewingFriendId, showAccountSwitcher, routeAccountKey) {
@@ -303,7 +300,7 @@ fun ScheduleRoute() {
     }
     val friendCourses = remember(viewingFriendEntry) {
         viewingFriendEntry?.let { entry ->
-            com.buct.course.social.FriendScheduleStore.readJson(entry)?.let { parseSchedule(it) }
+            com.buct.course.social.FriendScheduleStore.readJson(entry)?.let { ScheduleJson.parse(it) }?.let { displaySchedule(it) }
         }.orEmpty()
     }
     val friendSchedulesForDialog = remember(showAccountSwitcher) {
@@ -325,16 +322,21 @@ fun ScheduleRoute() {
             if (school == null) return
             val ticket = requests.begin("schedule")
             studyLoadJob?.cancel()
-            val generation = ++studyGeneration
             val account = UserManager.getInstance().currentAccountStorageKey
             val requestedTerm = selectedTerm
             val cached = scheduleCache.selectedTerm(account, school.id, requestedTerm)
             loadError = ""
             val onlineSync = com.buct.course.manager.SyncSettings.enabled(context)
+            // 先切换学期上下文。没有缓存或读取失败时也不能借用上一学期的分享数据和空教室参数。
+            if (resolvedTermId != requestedTerm.id) {
+                resolvedTermId = requestedTerm.id
+                com.buct.course.social.ScheduleShareCache.clear()
+                courses = reloadCustomCourses(emptyList())
+            }
             // 在线同步关闭：手动刷新 → 提示并仅展示本地数据，不联网
             if (forceRefresh && !onlineSync) {
                 if (cached != null) {
-                    courses = reloadCustomCourses(requireNotNull(parseSchedule(cached.json)))
+                    courses = reloadCustomCourses(ownSchedule(cached.json, cached.term.id))
                     resolvedTermId = cached.term.id
                     reminderScheduler.updateSnapshot(routeAccountKey, cached.term.id, courses.map { it.record() })
                 }
@@ -343,11 +345,11 @@ fun ScheduleRoute() {
                 return
             }
             if (!forceRefresh && cached != null) {
-                courses = reloadCustomCourses(requireNotNull(parseSchedule(cached.json)))
+                courses = reloadCustomCourses(ownSchedule(cached.json, cached.term.id))
                 resolvedTermId = cached.term.id
                 isLoading = false
                 reminderScheduler.updateSnapshot(routeAccountKey, cached.term.id, courses.map { it.record() })
-                return
+                if (!onlineSync) return
             }
             // 在线同步关闭且无本地数据：不联网，提示开启
             if (!onlineSync && cached == null) {
@@ -356,120 +358,48 @@ fun ScheduleRoute() {
                 com.buct.course.ui.system.GlassToaster.show("暂无本地课表数据，请到设置页开启「在线同步」自动下载")
                 return
             }
-            // Refresh in place. Only a different semester must discard the previous rows.
-            if (resolvedTermId != requestedTerm.id) courses = reloadCustomCourses(emptyList())
             val hasRetainedSchedule = cached != null || courses.isNotEmpty()
             isLoading = true
 
-            if (AcademicGatewayFactory.supports(school)) {
-                studyLoadJob = scope.launch {
-                    try {
-                        val loaded = withContext(Dispatchers.IO) {
-                            scheduleCache.loadTerm(account, school.id, requestedTerm, forceRefresh) {
+            studyLoadJob = scope.launch {
+                try {
+                    // 自动进入、手动同步和失败重试共享同一续期与请求生命周期。
+                    com.buct.course.utils.SessionRepair.onPageEntry(context, ticket.session)
+                    if (!requests.isCurrent(ticket) || !com.buct.course.manager.SyncSettings.enabled(context)) return@launch
+                    val loaded = withContext(Dispatchers.IO) {
+                        if (AcademicGatewayFactory.supports(school)) {
+                            scheduleCache.loadTerm(account, school.id, requestedTerm, forceRefresh = true) {
                                 AcademicStudyBridge.reader(school, account, ticket.session)
                             }
-                        }
-                        if (!requests.isCurrent(ticket) || studyGeneration != generation) return@launch
-                        scheduleCache.save(account, school.id, loaded)
-                        courses = reloadCustomCourses(requireNotNull(parseSchedule(loaded.json)))
-                        resolvedTermId = loaded.term.id
-                        reminderScheduler.updateSnapshot(routeAccountKey, loaded.term.id, courses.map { it.record() })
-                        if (forceRefresh) GlassToaster.show("已同步课表")
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) {
-                        if (requests.isCurrent(ticket) && studyGeneration == generation) {
-                            val sessionExpired = (e as? com.buct.course.academic.AcademicException)?.status ==
-                                com.buct.course.academic.AcademicStatus.SESSION_EXPIRED
-                            if (forceRefresh && sessionExpired && UserManager.getInstance().canAutoRelogin()) {
-                                // 手动刷新时 Cookie 失效：用已保存密码静默续期，token 更新后自动重试刷新
-                                pendingForceRefreshAfterRenew = true
-                                com.buct.course.utils.SessionRenewer.request(ticket.session, manual = true) { result ->
-                                    if (result !is com.buct.course.utils.SessionRecoveryResult.Recovered) {
-                                        pendingForceRefreshAfterRenew = false
-                                        if (requests.isCurrent(ticket) && studyGeneration == generation) {
-                                            val message = if (result is com.buct.course.utils.SessionRecoveryResult.NeedsLogin) {
-                                                "登录已失效，请重新登录"
-                                            } else {
-                                                "登录状态恢复失败，请重试"
-                                            }
-                                            if (hasRetainedSchedule) GlassToaster.show("同步失败，已保留本地课表：$message")
-                                            else loadError = message
-                                        }
-                                    }
-                                }
-                            } else {
-                                val message = e.message ?: "课表同步失败，请重试"
-                                if (hasRetainedSchedule) GlassToaster.show("同步失败，已保留本地课表：$message")
-                                else loadError = message
-                            }
-                        }
-                    } finally {
-                        if (requests.isCurrent(ticket) && studyGeneration == generation) isLoading = false
-                    }
-                }
-                return
-            }
-            
-            val xnm = requestedTerm.year.toString()
-            val xqm = when (requestedTerm.semester) { 1 -> "3"; 2 -> "12"; 3 -> "16"; else -> "3" }
-            fun isRequestAccountActive(): Boolean {
-                return requests.isCurrent(ticket)
-            }
-            val requestTermId = requestedTerm.id
-            resolvedTermId = requestTermId
-            CourseApiClient.getInstance().fetchSchedule(school, "xnm=$xnm&xqm=$xqm", object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    scope.launch(Dispatchers.Main) {
-                        if (!isRequestAccountActive()) return@launch
-                        isLoading = false
-                        if (hasRetainedSchedule) GlassToaster.show("同步失败，已保留本地课表")
-                        else loadError = "加载失败：${e.message}"
-                    }
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    val json = response.body?.string() ?: ""
-                    if (json.contains("用户登录") || response.code == 401 || response.code == 403) {
-                        if (forceRefresh && UserManager.getInstance().canAutoRelogin()) {
-                            pendingForceRefreshAfterRenew = true
-                            com.buct.course.utils.SessionRenewer.request(ticket.session, manual = true) { result ->
-                                if (result !is com.buct.course.utils.SessionRecoveryResult.Recovered) {
-                                    pendingForceRefreshAfterRenew = false
-                                    scope.launch(Dispatchers.Main) {
-                                        if (!isRequestAccountActive()) return@launch
-                                        isLoading = false
-                                        if (!hasRetainedSchedule) loadError = "请先登录"
-                                        GlassToaster.show("登录已失效，请重新登录")
-                                    }
-                                }
-                            }
                         } else {
-                            scope.launch(Dispatchers.Main) {
-                                if (!isRequestAccountActive()) return@launch
-                                isLoading = false
-                                if (!hasRetainedSchedule) loadError = "请先登录"
-                                GlassToaster.show("请先登录")
-                            }
-                        }
-                        return
-                    }
-                    val parsed = if (response.isSuccessful) parseSchedule(json) else null
-                    scope.launch(Dispatchers.Main) {
-                        if (!isRequestAccountActive()) return@launch
-                        isLoading = false
-                        if (parsed != null) {
-                            scheduleCache.save(account, school.id, CachedSchedule(currentTerm, requestedTerm, json, false))
-                            courses = reloadCustomCourses(parsed)
-                            reminderScheduler.updateSnapshot(routeAccountKey, requestTermId, courses.map { it.record() })
-                            if (forceRefresh) GlassToaster.show("已刷新")
-                        } else {
-                            val message = "课表响应无效，请重试"
-                            if (!hasRetainedSchedule) loadError = message
-                            GlassToaster.show(message)
+                            val json = academicSchedule(school, requestedTerm.id)
+                            CachedSchedule(currentTerm, requestedTerm, json, false)
                         }
                     }
+                    if (!requests.isCurrent(ticket)) return@launch
+                    val parsed = withContext(Dispatchers.Default) { ScheduleJson.parse(loaded.json) }
+                    if (!requests.isCurrent(ticket) || !com.buct.course.manager.SyncSettings.enabled(context)) return@launch
+                    if (parsed == null) throw java.io.IOException("课表响应无效，请重试")
+                    scheduleCache.save(account, school.id, loaded)
+                    courses = reloadCustomCourses(ownSchedule(loaded.json, loaded.term.id, parsed))
+                    resolvedTermId = loaded.term.id
+                    reminderScheduler.updateSnapshot(routeAccountKey, loaded.term.id, courses.map { it.record() })
+                    if (forceRefresh) GlassToaster.show("已同步课表")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!requests.isCurrent(ticket)) return@launch
+                    val expired = e is SessionExpiredException ||
+                        (e as? com.buct.course.academic.AcademicException)?.status ==
+                            com.buct.course.academic.AcademicStatus.SESSION_EXPIRED
+                    if (expired) CourseApiClient.getInstance().notifyCookieExpired(ticket.session)
+                    val message = if (expired) "登录状态已失效，请重新登录" else "课表同步失败，请重试"
+                    if (!hasRetainedSchedule) loadError = message
+                    else if (forceRefresh) GlassToaster.show("同步失败，已保留本地课表")
+                } finally {
+                    if (requests.isCurrent(ticket)) isLoading = false
                 }
-            })
+            }
         }
     }
 
@@ -484,15 +414,9 @@ fun ScheduleRoute() {
     }
     
     // 监听学期切换并重新加载
-    LaunchedEffect(selectedTerm.id, session.token) {
-        if (skipFirstSemesterLoad) {
-            skipFirstSemesterLoad = false
-            return@LaunchedEffect
-        }
+    LaunchedEffect(selectedTerm.id, session.token, com.buct.course.manager.SyncSettings.enabled(context)) {
         hasInitializedRoute = true
-        val force = pendingForceRefreshAfterRenew
-        pendingForceRefreshAfterRenew = false
-        loadSchedule(force)
+        loadSchedule(false)
     }
 
     // Refresh custom courses when dialogs close
@@ -645,7 +569,7 @@ fun ScheduleRoute() {
     }
     emptyClassroomRequest?.let { request ->
         EmptyClassroomDialog(
-            semester = resolvedTermId,
+            semester = selectedTerm.id,
             week = request.week,
             day = request.day,
             period = request.period,

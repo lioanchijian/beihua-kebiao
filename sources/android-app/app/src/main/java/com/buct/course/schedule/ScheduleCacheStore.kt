@@ -22,7 +22,7 @@ internal data class CachedSchedule(
  * 数据同时落盘到 App 私有目录文件（filesDir/local_data），关机重启/清理缓存后仍可离线使用。
  */
 internal class ScheduleCacheStore(
-    private val context: Context,
+    private val context: Context?,
     private val preferences: SharedPreferences,
     private val calendarTerm: () -> AcademicTerm = { AcademicStudyReader.calendarTerm() }
 ) {
@@ -47,12 +47,12 @@ internal class ScheduleCacheStore(
             add("${base}_${term.id}")
             if (term.semester in 1..2) add("${base}_${term.year}_${if (term.semester == 1) 3 else 12}")
         }
+        // preferences 先提交，文件写入失败或中断时不能用旧文件遮住最新调课。
         return keys.firstNotNullOfOrNull { key ->
-            // 优先读本地文件（离线可用），再回退 prefs
-            val fromFile = LocalStore.load(context, fileKey(account, school, term.id))
-            val raw = fromFile ?: runCatching { preferences.getString(key, null) }.getOrNull()
-            raw?.takeIf { ScheduleJson.parse(it) != null }
-        }
+            runCatching { preferences.getString(key, null) }.getOrNull()
+                ?.takeIf { ScheduleJson.parse(it) != null }
+        } ?: context?.let { LocalStore.load(it, fileKey(account, school, term.id)) }
+            ?.takeIf { ScheduleJson.parse(it) != null }
     }
 
     fun selected(account: String, school: String, semesterIndex: Int): CachedSchedule? {
@@ -127,6 +127,6 @@ internal class ScheduleCacheStore(
                 .put("calendar", calendarTerm().id).toString())
             .apply()
         // 同步落盘到本地文件
-        LocalStore.save(context, fileKey(account, school, schedule.term.id), schedule.json)
+        context?.let { LocalStore.save(it, fileKey(account, school, schedule.term.id), schedule.json) }
     }
 }

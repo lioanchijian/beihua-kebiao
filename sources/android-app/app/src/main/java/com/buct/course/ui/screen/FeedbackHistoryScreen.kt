@@ -13,7 +13,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.buct.course.network.FeedbackManager
-import com.buct.course.network.SchoolAdaptationManager
 import com.buct.course.ui.system.*
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -31,7 +30,7 @@ fun FeedbackHistoryScreen(onNavigateBack: () -> Unit) {
         isLoading = true
         errorMessage = null
         FeedbackManager.getMyFeedbacks(context)
-            .onSuccess { feedbacks = it.filterNot { item -> SchoolAdaptationManager.isAdaptationFeedback(item.content) } }
+            .onSuccess { feedbacks = it.filterNot { item -> item.content.lineSequence().firstOrNull()?.trim() == "[UNIFIED_LOGIN_ADAPTATION_V1]" } }
             .onFailure { errorMessage = "暂时无法加载反馈，请稍后重试" }
         isLoading = false
     }

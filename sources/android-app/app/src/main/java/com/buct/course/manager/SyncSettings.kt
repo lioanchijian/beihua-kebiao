@@ -12,12 +12,15 @@ object SyncSettings {
     private const val PREFS = "sync_prefs"
     private const val KEY_ENABLED = "online_sync_enabled"
 
-    fun enabled(context: Context): Boolean {
-        return prefs(context).getBoolean(KEY_ENABLED, true)
-    }
+    // 供主界面的保活任务直接观察，关闭在线同步时立即停掉轮询。
+    private val inProcess = androidx.compose.runtime.mutableStateOf<Boolean?>(null)
+
+    fun enabled(context: Context): Boolean =
+        inProcess.value ?: prefs(context).getBoolean(KEY_ENABLED, true)
 
     fun setEnabled(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, value).apply()
+        inProcess.value = value
     }
 
     private fun prefs(context: Context): SharedPreferences {

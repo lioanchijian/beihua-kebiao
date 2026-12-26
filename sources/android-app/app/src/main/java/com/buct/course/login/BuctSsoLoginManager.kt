@@ -3,7 +3,6 @@ package com.buct.course.login
 import com.buct.course.model.SchoolConfig
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.HttpUrl
@@ -13,8 +12,6 @@ import okhttp3.Request
 import okhttp3.Response
 import android.util.Base64
 import java.io.IOException
-import java.net.InetAddress
-import java.net.UnknownHostException
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -71,7 +68,7 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
             .followRedirects(true)
             .followSslRedirects(true)
             .sslSocketFactory(trustManager.sslSocketFactory(), trustManager)
-            .dns(BuctDns())
+            .dns(BuctDns)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -81,7 +78,7 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
             .followRedirects(false)
             .followSslRedirects(false)
             .sslSocketFactory(trustManager.sslSocketFactory(), trustManager)
-            .dns(BuctDns())
+            .dns(BuctDns)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -152,7 +149,7 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
             .followRedirects(true)
             .followSslRedirects(true)
             .sslSocketFactory(trustManager.sslSocketFactory(), trustManager)
-            .dns(BuctDns())
+            .dns(BuctDns)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -163,7 +160,7 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
             .followRedirects(false)
             .followSslRedirects(false)
             .sslSocketFactory(trustManager.sslSocketFactory(), trustManager)
-            .dns(BuctDns())
+            .dns(BuctDns)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -479,10 +476,6 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
             val html = response.body?.string().orEmpty()
             val execution = extractHtmlField(html, "login-page-flowkey")
             val aesKey = extractHtmlField(html, "login-croypto")
-            android.util.Log.i(
-                TAG,
-                "portal session: len=${html.length} exec=${execution?.length} key=${aesKey?.length ?: -1} url=${response.request.url}"
-            )
             if (execution == null || aesKey == null) {
                 fail(attempt, "无法获取统一认证登录参数")
             } else {
@@ -816,7 +809,7 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
         attempt.currentCall = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                android.util.Log.e(TAG, "buct login request failed: ${request.url}", e)
+                android.util.Log.e(TAG, "教务请求失败 " + e.javaClass.simpleName)
                 if (attempt.completed.get()) return
                 if (onFailure != null) onFailure() else fail(attempt, "网络连接失败，请检查网络后重试")
             }
@@ -848,7 +841,7 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
         attempt.currentCall = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                android.util.Log.e(TAG, "buct cas request failed: ${request.url}", e)
+                android.util.Log.e(TAG, "统一认证请求失败 " + e.javaClass.simpleName)
                 if (attempt.completed.get()) return
                 if (onFailure != null) onFailure() else fail(attempt, "网络连接失败，请检查网络后重试")
             }
@@ -878,28 +871,6 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
         (url.host == BuctSsoEndpoints.authPortal.host && url.scheme == "https") ||
             (url.host == BuctSsoEndpoints.teachingBase.host && url.scheme == "https")
 
-    /**
-     * 北化域名专用 DNS：系统解析失败时回退到内置 IP
-     * （sidportal.buct.edu.cn CNAME → ztc.buct.edu.cn）。
-     */
-    private class BuctDns : Dns {
-        private val fallback = mapOf(
-            "sidportal.buct.edu.cn" to listOf("222.199.255.33", "222.199.255.34"),
-            "jwglxt.buct.edu.cn" to listOf("121.195.154.238")
-        )
-
-        override fun lookup(hostname: String): List<InetAddress> {
-            try {
-                val resolved = Dns.SYSTEM.lookup(hostname)
-                if (resolved.isNotEmpty()) return resolved
-            } catch (_: UnknownHostException) {
-                // 继续走内置回退
-            }
-            val ips = fallback[hostname] ?: throw UnknownHostException(hostname)
-            return ips.map { InetAddress.getByName(it) }
-        }
-    }
-
     private fun sidPortalSucceed(attempt: LoginAttempt) {
         val cookieUrl = attempt.portalUrl.newBuilder()
             .encodedPath("/login").query(null).build()
@@ -918,6 +889,12 @@ class BuctSsoLoginManager internal constructor() : PasswordLoginGateway, Seconda
     private fun succeed(attempt: LoginAttempt, cookie: String) {
         if (!attempt.completed.compareAndSet(false, true)) return
         detach(attempt)
+        if (!attempt.stopAtSidPortal) {
+            val portal = attempt.portalUrl.newBuilder().encodedPath("/login").query(null).build()
+            val sid = attempt.cookieJar.cookieHeaderFor(portal, setByHost = portal.host)
+                .split("; ").filterNot { it.startsWith("rememberMe=") }.joinToString("; ")
+            if (sid.isNotBlank()) attempt.callback.onPortalSession(sid)
+        }
         attempt.eraseSensitiveState(clearCookies = true)
         attempt.callback.onSuccess(cookie)
     }

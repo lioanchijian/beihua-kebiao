@@ -13,15 +13,15 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 公告管理器（支持多条公告）
- * 从 Gitee 获取公告列表并逐条显示
+ * 从项目自有服务器获取公告列表并逐条显示
  */
 object AnnouncementManager {
     private const val TAG = "AnnouncementManager"
     private const val PREFS_NAME = "announcement_prefs"
     private const val KEY_READ_IDS = "read_announcement_ids"
     
-    // 公告 JSON 地址（Gitee Raw）
-    private const val ANNOUNCEMENT_URL = "https://gitee.com/znj12345/zhengfang/raw/main/announcement.json"
+    // 公告 JSON 地址（自有服务器静态文件）
+    private const val ANNOUNCEMENT_URL = "https://buctkb.cn/announcement.json"
     
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)

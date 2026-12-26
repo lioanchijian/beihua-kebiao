@@ -1,10 +1,10 @@
 {
-  "versionCode": 113,
-  "versionName": "1.0.9.23",
-  "releaseNotes": "恢复了被误删的教室课表功能",
+  "versionCode": 114,
+  "versionName": "1.0.9.24",
+  "releaseNotes": "校园网校外查询改为原生登录并修复验证码加载；成绩页加权平均分与绩点、学分同排显示，学期成绩按当前学期计算；新增公告弹窗与公告历史；统一认证续期、财务及课表同步等修复。",
   "downloadUrl": "https://buctkb.cn/download/beihua-kebiao-latest.apk",
   "forceUpdate": false,
-  "sha256": "7870F50E420BF20D9E3DC61FEB83223864FAA217AE7B3BD0344DFB7D434AA1A7",
+  "sha256": "e65fd8ced07b64cb65ed60017b2b290fdbe9b126c069fd03b9fd985955bb2cab",
   "downloadSources": [
     {
       "name": "官网",
@@ -12,11 +12,11 @@
     },
     {
       "name": "官网直链",
-      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.23.apk"
+      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.24.apk"
     },
     {
       "name": "备用官网",
-      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.23.apk"
+      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.24.apk"
     }
   ]
 }

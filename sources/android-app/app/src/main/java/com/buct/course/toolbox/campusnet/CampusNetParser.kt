@@ -9,6 +9,14 @@ import java.util.Locale
  */
 object CampusNetParser {
 
+    /** 以当前学号为准，只有没有学号时才使用登录名。绝不按部分数字或姓名匹配。 */
+    fun belongsTo(username: String, studentId: String, login: String): Boolean {
+        fun canonical(value: String) = value.trim().lowercase(Locale.ROOT)
+            .removeSuffix("@buct.edu.cn")
+        val expected = canonical(studentId.ifBlank { login })
+        return expected.isNotBlank() && expected != "null" && canonical(username) == expected
+    }
+
     fun parse(raw: String): CampusNetStatus {
         val root = parseJsonp(raw)
         val error = root.optString("error", "").trim()
@@ -16,14 +24,8 @@ object CampusNetParser {
         if (!online) {
             return CampusNetStatus(
                 online = false,
-                onlineIp = root.optString("online_ip", "")
-                    .ifBlank { root.optString("client_ip", "") }
-                    .trim(),
-                note = when {
-                    error.isBlank() -> "校园网网关没有返回在线状态"
-                    error.equals("not_online", ignoreCase = true) -> "当前未登录校园网"
-                    else -> error
-                }
+                note = if (error.equals("not_online", ignoreCase = true)) "当前网络未认证校园网"
+                    else "网关未确认当前设备在线"
             )
         }
         return CampusNetStatus(

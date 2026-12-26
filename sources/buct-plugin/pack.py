@@ -1,6 +1,6 @@
 import hashlib, json, zipfile, os, sys
 
-base = r'D:\lwh\北化课表\buct-plugin'
+base = r'<项目目录>\buct-plugin'
 manifest_path = os.path.join(base, 'manifest.json')
 index_path = os.path.join(base, 'index.js')
 out_path = os.path.join(base, 'cn.edu.buct.zf-1.0.0.eduplugin')

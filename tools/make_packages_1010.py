@@ -1,5 +1,5 @@
 import os,zipfile,hashlib
-root=r'D:\lwh\北化课表 - 副本'
+root=r'<项目目录>'
 site=os.path.join(root,'website')
 def add_dir(z, base, skip_dirs=(), skip_files=()):
     for b,d,fs in os.walk(base):

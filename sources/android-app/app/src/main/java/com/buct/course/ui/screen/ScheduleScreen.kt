@@ -419,8 +419,9 @@ fun ScheduleScreen(
         initialPage = (currentWeek - 1).coerceIn(0, maxWeeks - 1),
         pageCount = { maxWeeks }
     )
-    val semesterStartMillis = remember {
-        com.buct.course.manager.ScheduleSettingsManager.getInstance().semesterStartDate
+    val semesterStartMillis = remember(firstWeekDate) {
+        com.buct.course.schedule.ScheduleDates.parseDateMillis(firstWeekDate)
+            ?: com.buct.course.manager.ScheduleSettingsManager.getInstance().semesterStartDate
     }
 
     val latestWeekChange by rememberUpdatedState(onWeekChange)
@@ -490,14 +491,14 @@ fun ScheduleScreen(
         }
     }
 
-    // 所有 pager 页共用一个滚动位置：顶栏折叠进度要跟着它推导，
-    // 而且左右切周时纵向位置不该跳回顶部。
-    val gridScrollState = rememberScrollState()
+    // 每页独立测量 maxValue，避免预加载的短周把多场考试所在周的滚动位置截断。
+    val pageScrolls = remember(maxWeeks, dayView) { List(maxWeeks) { ScrollState(0) } }
+    val gridScrollState = pageScrolls[pagerState.currentPage.coerceIn(pageScrolls.indices)]
     val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerMetrics = rememberScheduleHeaderMetrics(maxWidth)
     // 折叠行程 = 顶栏高度差，于是收缩与滚动 1:1 对消，全程跟手。
     val travelPx = with(LocalDensity.current) { headerMetrics.travel.toPx() }
-    val headerCollapse by remember(travelPx) {
+    val headerCollapse by remember(travelPx, gridScrollState) {
         derivedStateOf { (gridScrollState.value / travelPx).coerceIn(0f, 1f) }
     }
     // 课表内容的捕获层。顶栏玻璃采样「壁纸 + 这一层」，于是网格从顶栏底下
@@ -639,7 +640,7 @@ fun ScheduleScreen(
                             selectedDay = selectedDay,
                             periodTimes = periodTimes,
                             onCourseClick = onCourseClick,
-                            scrollState = gridScrollState,
+                            scrollState = pageScrolls[page],
                             topInset = statusBarHeight + headerMetrics.expanded,
                             semesterStartMillis = semesterStartMillis
                         )
@@ -651,7 +652,7 @@ fun ScheduleScreen(
                         periodCount = periodCount,
                         onCourseClick = onCourseClick,
                         onEmptyCellClick = onEmptyCellClick,
-                        scrollState = gridScrollState,
+                        scrollState = pageScrolls[page],
                         // 【常量】而不是 paddingValues.calculateTopPadding()：后者随顶栏
                         // 一起收缩，而它施加在 verticalScroll 内部，于是顶栏每缩 1dp
                         // 内容就被额外上提 1dp——手指走 60dp、内容走 120dp。

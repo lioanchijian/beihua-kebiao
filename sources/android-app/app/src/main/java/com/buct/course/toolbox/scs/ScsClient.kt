@@ -5,8 +5,6 @@ import com.buct.course.login.BuctDns
 import com.buct.course.login.BuctTlsTrustManager
 import com.buct.course.login.BuctWebVpn
 import com.buct.course.login.BuctWebVpnAuthRequiredException
-import com.buct.course.login.BuctWebVpnInterceptor
-import com.buct.course.login.BuctWebVpnNetworkInterceptor
 import com.buct.course.login.MatchingMemoryCookieJar
 import com.buct.course.toolbox.scs.ScsAuditHistoryItem
 import com.buct.course.toolbox.scs.ScsCategoryDetail
@@ -60,11 +58,9 @@ class ScsClient {
             .followSslRedirects(false)
             .sslSocketFactory(trustManager.sslSocketFactory(), trustManager)
             .dns(BuctDns)
-            .addInterceptor(BuctWebVpnInterceptor())
-            .addNetworkInterceptor(BuctWebVpnNetworkInterceptor())
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
-            .build()
+            .build().let(BuctWebVpn::wrap)
     }
 
     companion object {
@@ -315,8 +311,7 @@ class ScsClient {
 
         if (extractedTicket.isBlank()) return false
 
-        BuctWebVpn.updateSidCookies(exportSidPortalCookieHeader())
-
+        // 统一由 withToolboxSso 按发起请求时的账号和会话版本保存，避免迟到响应覆盖新登录。
         val loginUrl = "$SCS_API_BASE/sys/casLogin?ticket=${URLEncoder.encode(extractedTicket, "UTF-8")}"
         val loginReq = Request.Builder()
             .url(loginUrl)

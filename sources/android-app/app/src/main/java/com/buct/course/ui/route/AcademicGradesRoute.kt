@@ -48,11 +48,16 @@ fun AcademicGradesRoute(school: SchoolConfig) {
 
     LaunchedEffect(account, revision, session.token) {
         val expected = expectedSession
-        if (revision == 0 && reportLoaded) { loading = false; return@LaunchedEffect }
+        if (!com.buct.course.manager.SyncSettings.enabled(context)) {
+            loading = false
+            if (!reportLoaded) error = "在线同步未开启，暂无本地成绩"
+            return@LaunchedEffect
+        }
         loading = true; error = ""
         try {
             val loaded = withContext(Dispatchers.IO) { AcademicStudyBridge.reader(school, account, expected).grades() }
             if (!sessions.isCurrent(expected)) return@LaunchedEffect
+            com.buct.course.service.GradeAlerts.record(context, expected, "gmis", loaded.grades.map(AcademicStudyBridge::grade))
             report = loaded
             reportLoaded = true
             val available = AcademicStudyBridge.semesters(loaded.grades)
@@ -68,7 +73,7 @@ fun AcademicGradesRoute(school: SchoolConfig) {
     }
     LaunchedEffect(account, tab, examRevision, session.token) {
         val expected = expectedSession
-        if (tab != 2 || examsLoaded) return@LaunchedEffect
+        if (tab != 2 || !com.buct.course.manager.SyncSettings.enabled(context)) return@LaunchedEffect
         examLoading = true; examError = ""
         try {
             val loaded = withContext(Dispatchers.IO) {

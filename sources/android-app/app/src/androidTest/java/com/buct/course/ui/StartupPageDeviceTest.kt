@@ -28,13 +28,13 @@ class StartupPageDeviceTest {
     }
 
     @Test fun settingsSelectionPersistsWithoutNavigatingAwayAndNextLaunchOpensSchedule() = withPreferences { preferences ->
-        preferences.write(StartupPage.Courses)
+        preferences.write(StartupPage.Toolbox)
         DemoUiDriver().use { ui ->
             ui.navigate("设置")
             scrollToStartupPage(ui)
             ui.click("启动首屏")
             ui.waitText("首屏页面")
-            ui.click("课程")
+            ui.click("工具箱")
             ui.waitText("课表")
             ui.screenshot("startup-picker-expanded")
             ui.click("课表")
@@ -68,10 +68,10 @@ class StartupPageDeviceTest {
         }
     }
 
-    @Test fun unknownStartupPreferenceFallsBackToCourses() = withPreferences {
+    @Test fun unknownStartupPreferenceFallsBackToToolbox() = withPreferences {
         InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
             .edit().putString("startup_page", "removed-page").commit()
-        DemoUiDriver().use { ui -> ui.waitSelected("课程") }
+        DemoUiDriver().use { ui -> ui.waitSelected("工具箱") }
     }
 
     private fun scrollToStartupPage(ui: DemoUiDriver) {

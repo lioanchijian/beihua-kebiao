@@ -64,7 +64,7 @@ class MotionPolishDeviceTest {
         compose.setContent {
             Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(128.dp).testTag("books-silhouette"), contentAlignment = Alignment.Center) {
-                    PhosphorNavigationIcon(AppSymbolSpec.Courses, 1f, { 0f }, Color(0xFF1868A8), Modifier.size(96.dp))
+                    PhosphorNavigationIcon(AppSymbolSpec.Toolbox, 1f, { 0f }, Color(0xFF1868A8), Modifier.size(96.dp))
                 }
             }
         }
@@ -81,7 +81,7 @@ class MotionPolishDeviceTest {
     }
 
     @Test fun everyNavigationIconReplaysWithoutRepeatingNavigation() {
-        val destinations = listOf(BottomNavItem.Courses, BottomNavItem.Schedule, BottomNavItem.Grab, BottomNavItem.Grades, BottomNavItem.Settings)
+        val destinations = listOf(BottomNavItem.Toolbox, BottomNavItem.Schedule, BottomNavItem.Friends, BottomNavItem.Grades, BottomNavItem.Settings)
         val selected = mutableIntStateOf(0)
         var calls = 0
         compose.setContent {
@@ -278,7 +278,7 @@ class MotionPolishDeviceTest {
                     Column(Modifier.fillMaxSize()) {
                         repeat(2) { index ->
                             Box(Modifier.size(100.dp, 140.dp).onGloballyPositioned { expected[index] = it.boundsInWindow() }) {
-                                CourseCard(course) { captured = registry.bounds(course.id) }
+                                CourseCard(course, onClick = { captured = registry.bounds(course.id) })
                             }
                         }
                     }
@@ -348,7 +348,7 @@ class MotionPolishDeviceTest {
                                     CourseDetailContent(CourseDetailUiState(course, reminderEnabled = longContent.value,
                                         reminderDescription = if (longContent.value) "待授权：允许通知后生效，并补全学期时间" else "未开启",
                                         needsPermission = longContent.value, needsTime = longContent.value), sheet,
-                                        { host.dismiss() }, {}, { permission++ }, { configured++ }, {}, { deleted++ })
+                                        { host.dismiss() }, {}, { permission++ }, { configured++ }, {}, {}, { deleted++ })
                                 }
                                 onDispose { host.dismiss(handle, false) }
                             }

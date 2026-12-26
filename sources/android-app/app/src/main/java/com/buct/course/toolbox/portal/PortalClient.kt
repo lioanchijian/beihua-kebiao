@@ -5,8 +5,6 @@ import com.buct.course.login.BuctDns
 import com.buct.course.login.BuctTlsTrustManager
 import com.buct.course.login.BuctWebVpn
 import com.buct.course.login.BuctWebVpnAuthRequiredException
-import com.buct.course.login.BuctWebVpnInterceptor
-import com.buct.course.login.BuctWebVpnNetworkInterceptor
 import com.buct.course.login.MatchingMemoryCookieJar
 import com.buct.course.toolbox.portal.PortalCalendarSnapshot
 import com.buct.course.toolbox.portal.PortalLibrarySnapshot
@@ -52,11 +50,9 @@ class PortalClient {
             .followSslRedirects(false)
             .sslSocketFactory(trustManager.sslSocketFactory(), trustManager)
             .dns(BuctDns)
-            .addInterceptor(BuctWebVpnInterceptor())
-            .addNetworkInterceptor(BuctWebVpnNetworkInterceptor())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
-            .build()
+            .build().let(BuctWebVpn::wrap)
     }
 
     companion object {

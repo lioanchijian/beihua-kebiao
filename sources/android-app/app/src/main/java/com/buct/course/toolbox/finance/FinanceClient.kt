@@ -1,7 +1,16 @@
 package com.buct.course.toolbox.finance
 
 import okhttp3.Cookie
-import okhttp3.CookieJar
+import com.buct.course.login.BuctWebVpn
+import com.buct.course.login.SidSessionVault
+import com.buct.course.login.MatchingMemoryCookieJar
+import com.buct.course.manager.UserManager
+import com.buct.course.manager.SessionToken
+import com.buct.course.manager.SyncSettings
+import com.buct.course.login.BuctTlsTrustManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -11,7 +20,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -31,8 +39,34 @@ data class FinanceIncome(
     /** 录入日期 */
     val inputDate: String,
     /** 银行账号，已脱敏 */
-    val bankAccount: String
-)
+    val bankAccount: String,
+    val summary: String = "",
+    val project: String = "",
+    val department: String = "",
+    val note: String = "",
+    val voucherDate: String = ""
+) {
+    /** 旧快照只有发放项目，新数据优先显示能区分同类发放的具体摘要。 */
+    val title: String get() = listOf(summary, project, note, item)
+        .firstOrNull { it.isNotBlank() && !it.equals("null", true) } ?: "发放记录"
+
+    fun matchesSearch(query: String): Boolean {
+        if (query.isBlank()) return true
+        val monthKey = year + "-" + month.padStart(2, '0')
+        return listOf(item, summary, project, note, department, period, monthKey, inputDate, voucherDate, serialNo)
+            .any { it.contains(query, ignoreCase = true) }
+    }
+
+    val period: String get() {
+        val y = year.toIntOrNull()?.takeIf { it in 1900..2200 }
+        val m = month.toIntOrNull()?.takeIf { it in 1..12 }
+        return when {
+            y == null -> "期间未注明"
+            m == null -> "${y}年"
+            else -> "${y}年${m}月"
+        }
+    }
+}
 
 /** 一条缴费记录。 */
 data class FinanceCost(
@@ -90,26 +124,71 @@ object FinanceClient {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val FORM_MEDIA = "application/x-www-form-urlencoded".toMediaType()
 
-    /** 只存 cwmh 会话相关 cookie（ASP.NET_SessionId / yhbh）。 */
-    private val cookieJar = object : CookieJar {
-        private val store = mutableListOf<Cookie>()
-        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = synchronized(store) {
-            cookies.forEach { incoming ->
-                store.removeAll {
-                    it.name == incoming.name && it.domain == incoming.domain && it.path == incoming.path
+    private val cookieJar = MatchingMemoryCookieJar()
+    @Volatile private var owner: SessionToken? = null
+    private var viaWebVpn = false
+
+    private fun cookieValue(host: String, name: String): String? =
+        cookieJar.cookiesSetBy(host, 443).lastOrNull { it.name.equals(name, true) }?.value
+
+    /** 预览与详情走同一条只读链。串行保护用户身份以及两套财务会话。 */
+    suspend fun refresh(context: android.content.Context, userId: String): FinanceCache.Snapshot {
+        val user = UserManager.getInstance()
+        val expected = user.sessionState.token
+        // 财务只依赖统一认证。另向正方申请教务票会替换课表使用的会话。
+        return withContext(Dispatchers.IO) {
+            synchronized(sessionLock) {
+                fun checkAccount() {
+                    ensureActive()
+                    if (!SyncSettings.enabled(context)) throw IOException("在线同步已关闭")
+                    if (userId.isBlank() || !user.sessionState.isCurrent(expected) || user.studentId.ifBlank { user.username } != userId)
+                        throw IOException("登录状态已变更，请重新查询")
                 }
-                if (incoming.expiresAt > System.currentTimeMillis()) store += incoming
+                checkAccount()
+                if (owner != expected) {
+                    clearSession()
+                    owner = expected
+                }
+                fun query(): FinanceCache.Snapshot {
+                    viaWebVpn = false
+                    if (!hasSession()) {
+                        val vault = SidSessionVault.current(context)
+                        checkAccount()
+                        val cached = vault?.readCookies().orEmpty()
+                        val sid = if (parseSidTgc(cached).first.isNotBlank()) cached else {
+                            BuctWebVpn.ensureTicket(forceRefresh = true)
+                            checkAccount()
+                            vault?.readCookies().orEmpty()
+                        }
+                        loginWithCookieHeader(sid, userId)
+                        checkAccount()
+                    }
+                    val student = fetchStudent()
+                    if (!student?.studentId.isNullOrBlank() && student?.studentId != userId) {
+                        clearSession()
+                        throw IOException("财务返回的账号与当前账号不一致")
+                    }
+                    checkAccount()
+                    val income = readIncomePages { page ->
+                        checkAccount()
+                        listPage("getStudentSRCX", userId, page, 80)
+                    }
+                    checkAccount()
+                    val cost = fetchCost(userId, limit = 80)
+                    checkAccount()
+                    if (student == null && income.isEmpty() && cost.isEmpty())
+                        throw IOException("财务未返回有效记录，已保留本地数据")
+                    FinanceCache.save(context, userId, student, income, cost)
+                    return FinanceCache.Snapshot(student, income, cost, System.currentTimeMillis(), viaWebVpn)
+                }
+                val reuse = hasSession()
+                try { query() } catch (expired: FinanceAuthException) {
+                    if (!reuse) throw expired
+                    clearSession()
+                    checkAccount()
+                    query()
+                }
             }
-        }
-        override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(store) {
-            store.removeAll { it.expiresAt <= System.currentTimeMillis() }
-            store.filter { it.matches(url) }.toList()
-        }
-        fun clear() = synchronized(store) { store.clear() }
-        /** 按名字取 Cookie，不看域名：走 WebVPN 时业务 Cookie 会挂在 w.buct.edu.cn 名下。 */
-        fun valueOf(name: String): String? = synchronized(store) {
-            store.filter { it.name == name && it.expiresAt > System.currentTimeMillis() }
-                .maxByOrNull { it.expiresAt }?.value
         }
     }
 
@@ -118,8 +197,15 @@ object FinanceClient {
      * cwmh / cwcx 校外不可直连，与校园卡一样经 [BuctWebVpn] 走「直连优先 + 失败降级 WebVPN」。
      */
     private val client: OkHttpClient by lazy {
+        val trust = BuctTlsTrustManager()
         com.buct.course.login.BuctWebVpn.wrap(
             OkHttpClient.Builder()
+                .sslSocketFactory(trust.sslSocketFactory(), trust)
+                .addInterceptor { chain ->
+                    if (owner?.let { UserManager.getInstance().sessionState.isCurrent(it) } != true)
+                        throw IOException("登录状态已变更，请重新查询")
+                    chain.proceed(chain.request())
+                }
                 .dns(com.buct.course.login.BuctDns)
                 .cookieJar(cookieJar)
                 .followRedirects(false)
@@ -136,22 +222,10 @@ object FinanceClient {
     @Volatile private var cwcxJSessionId = ""
     @Volatile private var tokenExpireAtMs = 0L
     @Volatile private var lastFailure = ""
-    @Volatile private var lastVpnProbeAtMs = 0L
-    @Volatile private var lastLoginAttemptAtMs = 0L
-
-    fun lastFailure(): String = lastFailure
-
-    /** 校园网直连重试时清掉 8 秒节流，避免刚打开页面的一次失败把后续刷新也一起挡住。 */
-    fun resetLoginThrottle() {
-        lastLoginAttemptAtMs = 0L
-    }
-
-    /** 调试钩子：自动登录链路每一步的结果（学籍读取 / 跳转 / 登录），release 不接。 */
-    @Volatile var onDebug: ((String) -> Unit)? = null
-
     private fun debug(message: String) {
-        com.buct.course.util.DiagLog.i("Finance", message)
-        onDebug?.invoke(message)
+        if (com.buct.course.BuildConfig.DEBUG) com.buct.course.util.DiagLog.i("Finance",
+            message.substringBefore("loc=").substringBefore("body=").substringBefore("请求：")
+                .substringBefore("异常").substringBefore("http").take(72))
     }
 
     fun hasSession(): Boolean = System.currentTimeMillis() < tokenExpireAtMs
@@ -175,54 +249,35 @@ object FinanceClient {
      * 此时用它（学号）兜底；为空则保持原行为。
      */
     /** 用 sidportal 的整串 Cookie 登录财务，自动拆出 SOURCEID_TGC。 */
-    fun loginWithCookieHeader(cookieHeader: String, fallbackUserId: String) {
+    private fun loginWithCookieHeader(cookieHeader: String, fallbackUserId: String) {
         val (tgc, rest) = parseSidTgc(cookieHeader)
         login(tgc, rest, fallbackUserId)
     }
 
-    fun login(tgc: String, sidCookies: String = "", fallbackUserId: String = "") {        if (tgc.isBlank()) throw FinanceAuthException("缺少统一认证会话，请先登录")
-        if (com.buct.course.BuildConfig.DEBUG) {
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (now - lastVpnProbeAtMs > 30_000L) {
-                lastVpnProbeAtMs = now
-                // 探针会额外换票，先停用，避免和真实登录互相踢票。
-                // runCatching { com.buct.course.login.BuctWebVpn.debugProbeFinanceEntry() }
-            }
-        }
+    private fun login(tgc: String, sidCookies: String = "", fallbackUserId: String = "") {
+        if (tgc.isBlank()) throw FinanceAuthException("缺少统一认证会话，请先登录")
         synchronized(sessionLock) {
-            val attemptAt = android.os.SystemClock.elapsedRealtime()
-            if (attemptAt - lastLoginAttemptAtMs < 8_000L) {
-                throw FinanceAuthException("财务登录正在重试，请稍候")
-            }
-            lastLoginAttemptAtMs = attemptAt
             cookieJar.clear()
             cwcxToken = ""
             cwcxJSessionId = ""
             tokenExpireAtMs = 0L
 
-            // 财务登录前换一张新网关票：旧票在多次失败后可能已被网关吊销。
+            // 直连时无需 WebVPN，由统一拦截器在校外按需获取票据。
             com.buct.course.login.BuctWebVpn.adoptZteCid(sidCookies)
-            runCatching { com.buct.course.login.BuctWebVpn.ensureTicket(forceRefresh = false, forceFreshSid = false) }
-                .onFailure { debug("财务1 换票异常：${it.javaClass.simpleName}") }
             // 刚做过一次统一认证登录，TGC 可能已轮换，不能再用调用方传进来的旧值。
             val activeSid = runCatching { com.buct.course.login.BuctWebVpn.sidCookies() }
                 .getOrDefault("").ifBlank { sidCookies }
             val (activeTgc, activeRest) = parseSidTgc(activeSid)
             val activeCookieTgc = activeTgc.ifBlank { tgc }
             com.buct.course.login.BuctWebVpn.adoptZteCid(activeSid)
-            // 财务的 CAS 登录页本身可直连；先清掉历史失败留下的“强制走 WebVPN”标记，
-            // 让 cwmh 的 302 登录链按浏览器方式直连跑一遍，失败再自动降级。
-            com.buct.course.login.BuctWebVpn.clearPreferVpn("cwmh.buct.edu.cn")
-            com.buct.course.login.BuctWebVpn.clearPreferVpn("cwcx.buct.edu.cn")
-
             // 优先复刻浏览器从 WebVPN 门户点“我的财务”的导航链：
             // cwmh caslogin → portal CAS → sidportal（带 TGC 自动出票）→ cwmh。
             // 这条链能让 Wengine 在网关侧建立完整的 cwmh 会话；直接拿 ST 票反而只拿到半个会话。
-            val portalLogged = runCatching {
-                loginCwmhViaPortal(activeCookieTgc, activeRest)
-            }
-                .onFailure { debug("财务1 门户跳转异常：${it.javaClass.simpleName} ${it.message}") }
-                .getOrDefault(false)
+            // 通道故障无法通过再申请一张 CAS 票修复。仅在门户正常响应但未完成登录时切换入口。
+            // OkHttp 在 BridgeInterceptor 中会用匹配到的 CookieJar 内容替换手写 Cookie 头。
+            // 先按认证域导入，否则仅有门户的全域标识时，真正的 TGC 不会随请求发出。
+            cookieJar.seed(sidCookieHeader(activeCookieTgc, activeRest), "sidportal.buct.edu.cn")
+            val portalLogged = loginCwmhViaPortal()
             if (portalLogged) {
                 val portalUserId = fallbackUserId.trim()
                 if (portalUserId.isBlank()) {
@@ -230,6 +285,9 @@ object FinanceClient {
                     throw FinanceAuthException("财务平台未返回用户编号")
                 }
                 debug("财务2 cwmh：门户跳转登录成功 userId=${if (portalUserId.isBlank()) "空" else "有"}")
+                if (BuctWebVpn.shouldPreferVpn("cwmh.buct.edu.cn")) {
+                    importGatewayCookies("cwmh.buct.edu.cn", "/dlpt/Newindex.aspx", "$CWMH/")
+                }
                 completeCwcx(portalUserId)
                 return
             }
@@ -244,7 +302,7 @@ object FinanceClient {
             fun requestCasTicket(tgc: String, rest: String): String {
                 val casService = "$CWMH/dlpt/caslogin.aspx"
                 val casUrl = "$SID/login?service=${URLEncoder.encode(casService, "UTF-8")}"
-                val cookieHeader = sidCookieHeader(tgc, rest)
+                cookieJar.seed(sidCookieHeader(tgc, rest), "sidportal.buct.edu.cn")
                 return client.newCall(
                     Request.Builder()
                         .url(casUrl)
@@ -260,12 +318,11 @@ object FinanceClient {
                         .header("Sec-Fetch-Site", "same-origin")
                         .header("Sec-Fetch-User", "?1")
                         .header("Referer", "$SID/login")
-                        .header("Cookie", cookieHeader)
                         .get()
                         .build()
                 ).execute().use { resp ->
                     val loc = resp.header("Location").orEmpty()
-                    debug("财务1 CAS：HTTP ${resp.code} loc=${loc.take(220)}")
+                    debug("财务1 CAS：HTTP ${resp.code}")
                     if (resp.code !in 300..399) {
                         throw FinanceAuthException("统一认证未通过（HTTP ${resp.code}）")
                     }
@@ -310,9 +367,9 @@ object FinanceClient {
 
             // 2) cwmh 校验 ticket，拿到 ASP.NET_SessionId + yhbh
             debug("财务1 CAS：拿到票据")
-            val cwmhTicketUrl = if (casTicket.startsWith("http")) casTicket else "$CWMH$casTicket"
+            val cwmhTicketUrl = financeCallback(casTicket)
+                ?: throw FinanceAuthException("财务登录回调地址无效")
             var viaWebVpn = false
-            var cwmhLocation = ""
             val hasSession = runCatching {
                 client.newCall(
                     Request.Builder()
@@ -321,22 +378,21 @@ object FinanceClient {
                         .get()
                         .build()
                 ).execute().use { resp ->
-                    captureCookies(resp, cwmhTicketUrl)
                     viaWebVpn = resp.header(com.buct.course.login.BuctWebVpn.HEADER_VIA_WEBVPN) == "1"
-                    cwmhLocation = resp.header("Location").orEmpty()
-                    // 302 → /dlpt/Newindex.aspx 即成功；200 一般是登录页
-                    resp.code in 300..399
+                    val next = resp.header("Location")?.let { resp.request.url.resolve(it) }
+                    resp.isRedirect && next?.isHttps == true && next.host == "cwmh.buct.edu.cn" &&
+                        !next.encodedPath.contains("login", true)
                 }
             }.getOrElse {
                 lastFailure = "cwmh-${it.javaClass.simpleName}"
-                debug("财务1 cwmh 异常：${it.javaClass.simpleName} ${it.message}")
+                debug("财务1 cwmh 异常：${it.javaClass.simpleName}")
                 throw it
             }
             if (!hasSession) {
                 lastFailure = "cwmh-cas-rejected"
                 throw FinanceAuthException("财务平台拒绝了统一认证票据")
             }
-            val userId = cookieJar.valueOf("yhbh")
+            val userId = cookieValue("cwmh.buct.edu.cn", "yhbh")
                 ?: fallbackUserId.trim().takeIf { viaWebVpn && it.isNotBlank() }
                 .orEmpty()
             if (userId.isBlank()) {
@@ -344,7 +400,7 @@ object FinanceClient {
                 throw FinanceAuthException("财务平台未返回用户编号")
             }
 
-            debug("财务2 cwmh：通过 viaWebVpn=$viaWebVpn userId=${if (userId.isBlank()) "空" else "有"} loc=${cwmhLocation.take(300)}")
+            debug("财务2 cwmh：通过 viaWebVpn=$viaWebVpn userId=${if (userId.isBlank()) "空" else "有"}")
             // Wengine 把 cwmh 的 ASP.NET_SessionId / yhbh 存在网关侧，Set-Cookie 只回 refresh。
             // 必须从网关 Cookie API 取回，否则下一条 Newindex 又会被踢回登录页。
             if (viaWebVpn) {
@@ -359,7 +415,10 @@ object FinanceClient {
     private fun completeCwcx(userId: String) {
         val cypt = fetchCypt()
         if (cypt == null) {
-            val jsid = cookieJar.valueOf("JSESSIONID").orEmpty()
+            if (BuctWebVpn.shouldPreferVpn("cwcx.buct.edu.cn")) {
+                importGatewayCookies("cwcx.buct.edu.cn", "/api-zhcx/", "$CWCX/")
+            }
+            val jsid = cookieValue("cwcx.buct.edu.cn", "JSESSIONID").orEmpty()
             if (jsid.isBlank()) {
                 lastFailure = "cwmh-jump-no-session"
                 throw FinanceAuthException("财务平台未返回 cwcx 会话，请连接校园网后重试")
@@ -376,8 +435,6 @@ object FinanceClient {
         // 4) cwcx 免密登录
         debug("财务3 jump：拿到 iCypt")
         loginCwcx(userId, iCypt, iStamp)
-        // cwcx 的 _zte_cid_ 也在网关侧，补一次，避免后续接口被判未登录。
-        importGatewayCookies("cwcx.buct.edu.cn", "/zl/tjtb", "$CWCX/")
         debug("财务4 cwcx：登录成功")
     }
 
@@ -385,15 +442,14 @@ object FinanceClient {
      * 从 cwmh caslogin 开始，按浏览器导航顺序走完整条 CAS 链。
      * 只使用 GET，不提交任何表单；sidportal 那一步靠已有 TGC 自动出票。
      */
-    private fun loginCwmhViaPortal(tgc: String, sidCookies: String): Boolean {
-        val sidHeader = buildString {
-            append("SOURCEID_TGC=").append(tgc)
-            if (sidCookies.isNotBlank()) append("; ").append(sidCookies)
-        }
+    private fun loginCwmhViaPortal(): Boolean {
         var next = "$CWMH/dlpt/caslogin.aspx"
         var referer = "$CWMH/"
         for (hop in 0 until 10) {
             val url = next.toHttpUrlOrNull() ?: return false
+            if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+                url.host !in setOf("cwmh.buct.edu.cn", "cwcx.buct.edu.cn", "portal.buct.edu.cn",
+                    "sidportal.buct.edu.cn", "i.buct.edu.cn")) return false
             val builder = Request.Builder()
                 .url(url)
                 .header("User-Agent", com.buct.course.login.BuctWebVpn.SID_PORTAL_UA)
@@ -408,46 +464,24 @@ object FinanceClient {
                 .header("Sec-Fetch-Site", "same-origin")
                 .header("Sec-Fetch-User", "?1")
                 .header("Referer", referer)
-            val cookie = when {
-                url.host.contains("sidportal", true) || url.host.contains("portal.buct", true) -> sidHeader
-                // 浏览器里 cwmh 的 ASP.NET_SessionId/yhbh 只存在网关侧，本地 Cookie 头只有网关票。
-                url.host.contains("cwmh", true) || url.host.contains("cwcx", true) -> ""
-                else -> cookieHeaderFor(next)
-            }
-            if (cookie.isNotBlank()) builder.header("Cookie", cookie)
-            val cookieNames = cookie.split(';').mapNotNull {
-                val eq = it.indexOf('=')
-                if (eq > 0) it.substring(0, eq).trim() else null
-            }.joinToString(",")
-
-            val resp = try {
-                client.newCall(builder.get().build()).execute()
-            } catch (e: IOException) {
-                debug("财务1 门户跳转#$hop 异常：${e.javaClass.simpleName} ${e.message}")
-                return false
-            }
+            val resp = client.newCall(builder.get().build()).execute()
             resp.use {
-                captureCookies(it, next)
                 val code = it.code
                 val loc = it.header("Location").orEmpty()
-                val body = if (code == 200) runCatching { it.body?.string().orEmpty() }.getOrDefault("") else ""
-                debug(
-                    "财务1 门户跳转#$hop HTTP $code host=${url.host} ck=$cookieNames " +
-                        "loc=${loc.take(220)} body=${body.replace("\\s+".toRegex(), " ").take(120)}"
-                )
+                if (code >= 500) throw IOException("财务门户暂时不可用（HTTP $code）")
+                val body = if (code == 200) it.body?.string().orEmpty() else ""
+                debug("财务1 门户跳转#$hop HTTP $code host=${url.host}")
                 if (code in 300..399 && loc.isNotBlank()) {
-                    val absolute = it.request.url.resolve(loc)?.toString() ?: loc
-                    if (absolute.contains("w.buct.edu.cn/login")) return false
-                    // 不再把 cwmh 的 ASP.NET_SessionId/yhbh 写回请求：浏览器里它们只存在网关侧，
-                    // 由 Wengine 注入；客户端自己带反而可能让网关认为是另一份会话。
-                    referer = next
-                    next = restoreVpnLocation(absolute)
+                    val target = BuctWebVpn.businessLocation(url, loc) ?: return false
+                    if (target.host == BuctWebVpn.VPN_HOST) return false
+                    // 不把跳转参数中的一次性票据通过 Referer 发送给下一个站点。
+                    referer = url.newBuilder().query(null).fragment(null).build().toString()
+                    next = target.toString()
                     continue
                 }
                 if (code == 200) {
-                    return body.contains("财务网上综合服务平台") ||
-                        body.contains("Newindex.aspx") ||
-                        body.contains("财务查询系统")
+                    return url.host == "cwmh.buct.edu.cn" && (body.contains("财务网上综合服务平台") ||
+                        body.contains("Newindex.aspx") || body.contains("财务查询系统"))
                 }
                 return false
             }
@@ -456,33 +490,28 @@ object FinanceClient {
     }
 
     private fun fetchCypt(): Pair<String, String>? {
-        val discovered = runCatching {
-            client.newCall(
-                Request.Builder()
-                    .url("$CWMH/dlpt/Newindex.aspx")
-                    .header("Cookie", cookieHeaderFor("$CWMH/dlpt/Newindex.aspx"))
-                    .get()
-                    .build()
-            ).execute().use { resp ->
-                captureCookies(resp, "$CWMH/dlpt/Newindex.aspx")
-                val html = resp.body?.string().orEmpty()
-                debug("财务3 Newindex：HTTP ${resp.code} len=${html.length} " +
-                    "snippet=${html.replace("\\s+".toRegex(), " ").take(300)}")
-                Regex("""(?:href|src)\s*=\s*["']([^"']+)["']|window\.open\(\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                    .findAll(html)
-                    .mapNotNull { match -> match.groupValues.drop(1).firstOrNull { it.isNotBlank() } }
-                    .map { raw -> resp.request.url.resolve(raw)?.toString() ?: raw }
-                    .filter {
-                        it.contains("cwcx", true) || it.contains("jump.aspx", true) || it.contains("iCypt", true)
-                    }
-                    .distinct()
-                    .toList()
-                    .also { list -> list.forEach { debug("财务3 Newindex 候选：${it.take(200)}") } }
-            }
-        }.getOrDefault(emptyList())
+        val discovered = client.newCall(
+            Request.Builder()
+                .url("$CWMH/dlpt/Newindex.aspx")
+                .header("Cookie", cookieHeaderFor("$CWMH/dlpt/Newindex.aspx"))
+                .get()
+                .build()
+        ).execute().use { resp ->
+            if (resp.code >= 500) throw IOException("财务门户暂时不可用（HTTP ${resp.code}）")
+            val html = resp.body?.string().orEmpty()
+            debug("财务3 Newindex HTTP ${resp.code} len=${html.length}")
+            Regex("""(?:href|src)\s*=\s*["']([^"']+)["']|window\.open\(\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .findAll(html)
+                .mapNotNull { match -> match.groupValues.drop(1).firstOrNull { it.isNotBlank() } }
+                .mapNotNull { raw -> BuctWebVpn.businessLocation(resp.request.url, raw.replace("&amp;", "&")) }
+                .filter { it.host == "cwcx.buct.edu.cn" ||
+                    it.host == "cwmh.buct.edu.cn" && it.encodedPath.endsWith("/jump.aspx", true) }
+                .distinct()
+                .toList()
+        }
 
         for (url in discovered) {
-            followCyptJump(restoreVpnLocation(url), "newindex")?.let { return it }
+            followCyptJump(url.toString(), "newindex")?.let { return it }
         }
 
         val seeds = listOf("yssb", "cwcx", "cwcxf", "yscx", "cwcxx")
@@ -496,7 +525,9 @@ object FinanceClient {
     private fun followCyptJump(seedUrl: String, seed: String): Pair<String, String>? {
         var next = seedUrl
         for (hop in 0 until 6) {
-            debug("财务3 sysid=$seed jump#$hop 请求：$next")
+            val target = next.toHttpUrlOrNull() ?: return null
+            if (!target.isFinanceOrigin()) return null
+            financeJump(target)?.let { return it }
             val requestBuilder = Request.Builder()
                 .url(next)
                 .header("Cookie", cookieHeaderFor(next))
@@ -504,39 +535,17 @@ object FinanceClient {
             if (hop == 0) {
                 requestBuilder.header("Referer", "$CWMH/dlpt/Newindex.aspx")
             }
-            val resp = try {
-                client.newCall(requestBuilder.build()).execute()
-            } catch (e: com.buct.course.login.BuctWebVpnAuthRequiredException) {
-                // 校外流量下 WebVPN 网关会把 jump.aspx 拦回登录页，这是通道问题，不要伪装成“没有 iCypt”。
-                throw e
-            } catch (e: IOException) {
-                debug("财务3 sysid=$seed jump#$hop 异常：${e.javaClass.simpleName} ${e.message}")
-                return null
-            }
-            captureCookies(resp, next)
+            val resp = client.newCall(requestBuilder.build()).execute()
             val code = resp.code
             val loc = resp.header("Location").orEmpty()
-            val viaVpn = resp.header(com.buct.course.login.BuctWebVpn.HEADER_VIA_WEBVPN) == "1"
-            val body = if (code == 200) runCatching { resp.body?.string().orEmpty() }.getOrDefault("") else ""
-            val requestUrl = resp.request.url
-            resp.close()
-            debug("财务3 sysid=$seed jump#$hop：HTTP $code viaWebVpn=$viaVpn " +
-                "loc=${loc.take(300)} body=${body.replace("\\s+".toRegex(), " ").take(220)}")
-
+            val viaVpn = resp.header(BuctWebVpn.HEADER_VIA_WEBVPN) == "1"
+            val body = resp.use { if (code == 200) it.body?.string().orEmpty() else "" }
+            if (code >= 500) throw IOException("财务查询暂时不可用（HTTP $code）")
+            debug("财务3 sysid=$seed jump#$hop HTTP $code viaWebVpn=$viaVpn")
             if (code in 300..399 && loc.isNotBlank()) {
-                val absolute = requestUrl.resolve(loc)?.toString() ?: loc
-                val icypt = paramOf(absolute, "iCypt")
-                val stamp = paramOf(absolute, "iStamp")
-                if (icypt.isNotBlank() && stamp.isNotBlank() &&
-                    (absolute.contains("gxzhcxzhb", true) || absolute.contains("cwcx.buct.edu.cn", true))
-                ) {
-                    return icypt to URLDecoder.decode(stamp, "UTF-8")
-                }
-                next = restoreVpnLocation(absolute)
-                if (next.toHttpUrlOrNull()?.host.equals("i.buct.edu.cn", ignoreCase = true)) {
-                    debug("财务3 sysid=$seed 跳转到门户，跳过")
-                    return null
-                }
+                val resolved = BuctWebVpn.businessLocation(target, loc) ?: return null
+                financeJump(resolved)?.let { return it }
+                next = resolved.toString()
                 continue
             }
 
@@ -544,7 +553,7 @@ object FinanceClient {
                 val cwcxUrl = Regex("""https?://[^"'\s<>]*cwcx[^"'\s<>]*""", RegexOption.IGNORE_CASE)
                     .find(body)?.value
                 if (!cwcxUrl.isNullOrBlank() && cwcxUrl != next) {
-                    next = cwcxUrl
+                    next = cwcxUrl.replace("&amp;", "&")
                     continue
                 }
                 if (!next.contains("gxzhcxzhb/login", true)) {
@@ -583,9 +592,10 @@ object FinanceClient {
             }
             val data = root.optJSONObject("data") ?: throw FinanceAuthException("财务登录未返回数据")
             val token = data.optString("token", "")
-            val jsid = resp.headers("Set-Cookie")
-                .firstOrNull { it.startsWith("JSESSIONID=") }
-                ?.substringBefore(';')?.substringAfter('=').orEmpty()
+            if (resp.header(BuctWebVpn.HEADER_VIA_WEBVPN) == "1") {
+                importGatewayCookies("cwcx.buct.edu.cn", "/api-zhcx/login", "$CWCX/")
+            }
+            val jsid = cookieValue("cwcx.buct.edu.cn", "JSESSIONID").orEmpty()
             if (token.isBlank() || jsid.isBlank()) {
                 throw FinanceAuthException("财务登录未返回完整凭据")
             }
@@ -597,28 +607,60 @@ object FinanceClient {
         }
     }
 
-    fun fetchIncome(userId: String, page: Int = 1, limit: Int = 50): List<FinanceIncome> {
-        val arr = postList("getStudentSRCX", userId, page, limit)
-        val out = ArrayList<FinanceIncome>(arr.length())
-        for (i in 0 until arr.length()) {
-            val r = arr.optJSONObject(i) ?: continue
-            out += FinanceIncome(
-                year = r.optString("nian", "").trim(),
-                month = r.optString("yue", "").trim(),
-                serialNo = r.optString("lsh", "").trim(),
-                item = r.optString("ffxmmc", "").trim(),
-                amountYuan = optDouble(r, "je"),
-                taxYuan = optDouble(r, "se"),
-                actualYuan = optDouble(r, "sfje"),
-                inputDate = r.optString("lrrq", "").trim(),
-                bankAccount = maskAccount(r.optString("yhzh", "").trim())
-            )
+    /** 服务端按 count 分页。同一月的同名条目不能按名称、金额或日期去重。 */
+    internal fun readIncomePages(fetch: (Int) -> JSONObject): List<FinanceIncome> {
+        val result = mutableListOf<FinanceIncome>()
+        val seen = mutableSetOf<List<FinanceIncome>>()
+        var total: Int? = null
+        fun incomplete(): Nothing = throw IOException("财务发放明细不完整，已保留本地数据")
+        for (page in 1..100) {
+            val payload = fetch(page)
+            val count = payload.optInt("count", -1).takeIf { it >= 0 }
+            if (page == 1) total = count
+            if (count != null && total != count) incomplete()
+            val rows = payload.optJSONArray("data") ?: incomplete()
+            val items = List(rows.length()) { parseIncome(rows.optJSONObject(it) ?: incomplete()) }
+            if (!seen.add(items)) incomplete()
+            result.addAll(items)
+            val expected = total ?: return result
+            if (result.size == expected) return result
+            if (items.isEmpty() || result.size > expected) incomplete()
         }
-        return out
+        incomplete()
+    }
+
+    private val longIdentifier = Regex("""\d{15,}[Xx]?""")
+    private val calendarDate = Regex("""^(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?:[ T].*)?$""")
+
+    private fun parseIncome(row: JSONObject): FinanceIncome {
+        fun value(key: String): String = row.optString(key, "").trim()
+            .takeUnless { it.equals("null", true) || it == "--" || it == "-" }.orEmpty()
+        fun detail(key: String) = value(key).replace(longIdentifier, "****")
+        fun date(key: String): String {
+            val raw = value(key)
+            val match = calendarDate.matchEntire(raw) ?: return raw
+            return match.groupValues.drop(1).joinToString("-")
+        }
+        return FinanceIncome(
+            year = value("nian"),
+            month = value("yue"),
+            serialNo = value("lsh"),
+            item = detail("ffxmmc"),
+            amountYuan = optDouble(row, "je"),
+            taxYuan = optDouble(row, "se"),
+            actualYuan = optDouble(row, "sfje"),
+            inputDate = date("lrrq"),
+            bankAccount = maskAccount(value("yhzh").ifBlank { value("yhzh_") }),
+            summary = detail("zy"),
+            project = detail("xmmc"),
+            department = detail("bmmc"),
+            note = detail("bz"),
+            voucherDate = date("pzrq")
+        )
     }
 
     fun fetchCost(userId: String, page: Int = 1, limit: Int = 50): List<FinanceCost> {
-        val arr = postList("getStudentCost", userId, page, limit)
+        val arr = listPage("getStudentCost", userId, page, limit).getJSONArray("data")
         val out = ArrayList<FinanceCost>(arr.length())
         for (i in 0 until arr.length()) {
             val r = arr.optJSONObject(i) ?: continue
@@ -663,14 +705,17 @@ object FinanceClient {
 
     // ---------------- 内部 ----------------
 
-    private fun postList(api: String, userId: String, page: Int, limit: Int): org.json.JSONArray {
+    private fun listPage(api: String, userId: String, page: Int, limit: Int): JSONObject {
+        val user = UserManager.getInstance()
+        if (userId.isBlank() || user.studentId.ifBlank { user.username } != userId ||
+            !user.sessionState.isCurrent(owner)) throw IOException("登录状态已变更，请重新查询")
         val body = JSONObject().apply {
             put("userId", userId)
             put("currentPage", page.coerceAtLeast(1))
             put("limit", limit.coerceIn(1, 100))
         }.toString()
         val root = postObject(api, body)
-        return root.optJSONObject("data")?.optJSONArray("data") ?: org.json.JSONArray()
+        return root.optJSONObject("data") ?: throw IOException("财务记录格式异常，已保留本地数据")
     }
 
     private fun postObject(api: String, body: String?): JSONObject {
@@ -684,16 +729,23 @@ object FinanceClient {
         if (cwcxToken.isNotBlank()) builder.header("Authorization", "Bearer $cwcxToken")
         return client.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
+            if (resp.code in setOf(401, 403, 901) || resp.isRedirect ||
+                resp.header("Content-Type").orEmpty().contains("html", true)) {
+                clearSession()
+                throw FinanceAuthException("财务登录已过期")
+            }
+            if (!resp.isSuccessful) throw IOException("财务查询失败（HTTP ${resp.code}）")
             val root = runCatching { JSONObject(text) }.getOrElse {
                 throw IOException("财务接口响应异常（HTTP ${resp.code}）")
             }
             if (root.optInt("code", -1) != 200) {
                 if (resp.code == 401 || root.optInt("code") == 401) {
-                    cwcxToken = ""
-                    cwcxJSessionId = ""
+                    clearSession()
+                    throw FinanceAuthException("财务登录已过期")
                 }
                 throw IOException("财务接口失败：${root.optString("message", "未知错误")}")
             }
+            if (resp.header(BuctWebVpn.HEADER_VIA_WEBVPN) == "1") viaWebVpn = true
             root
         }
     }
@@ -719,22 +771,6 @@ object FinanceClient {
     }
 
     /**
-     * WebVPN 的响应 URL 是 w.buct.edu.cn，OkHttp 自带的 CookieJar 会把 Set-Cookie 记到网关域，
-     * 业务域的下一次请求就拿不到 ASP.NET_SessionId / yhbh。这里按原始业务 URL 再存一遍。
-     */
-    private fun captureCookies(resp: Response, originalUrl: String) {
-        com.buct.course.login.BuctWebVpn.captureZteCid(resp.headers("Set-Cookie"))
-        val target = originalUrl.toHttpUrlOrNull() ?: return
-        val cookies = resp.headers("Set-Cookie").mapNotNull { raw ->
-            if (raw.substringBefore('=').trim().equals("refresh", ignoreCase = true)) return@mapNotNull null
-            // 网关会把 Domain 改写成 w.buct.edu.cn；去掉 Domain 后按业务域重新落 Cookie。
-            val cleaned = raw.replace(Regex("""(?i);\s*domain=[^;]*"""), "")
-            runCatching { Cookie.parse(target, cleaned) }.getOrNull()
-        }
-        if (cookies.isNotEmpty()) cookieJar.saveFromResponse(target, cookies)
-    }
-
-    /**
      * 把 Wengine 网关侧保存的业务 Cookie 取回并落到业务域。
      * 只记录名字，不打印值。
      */
@@ -750,38 +786,14 @@ object FinanceClient {
                 Cookie.Builder()
                     .name(name)
                     .value(value)
-                    .domain(target.host)
+                    .hostOnlyDomain(target.host)
+                    .secure()
                     .path("/")
                     .build()
             }.getOrNull()
         }
         if (cookies.isNotEmpty()) cookieJar.saveFromResponse(target, cookies)
-        debug("财务2 网关Cookie：${map.keys.joinToString(",")}")
-    }
-
-    /** WebVPN 改写后的 Location 可能只有 host 段（没有真实 path），先还原再请求。 */
-    private fun restoreVpnLocation(raw: String): String {
-        val url = raw.toHttpUrlOrNull() ?: return raw
-        com.buct.course.login.BuctWebVpn.fromVpnUrl(url)?.let { return it.toString() }
-        if (!url.host.equals(com.buct.course.login.BuctWebVpn.VPN_HOST, ignoreCase = true)) return raw
-        val segments = url.pathSegments
-        if (segments.size < 2) return raw
-        val scheme = if (segments[0].lowercase().startsWith("https")) "https" else "http"
-        val host = com.buct.course.login.BuctWebVpn.decryptHost(segments[1]) ?: return raw
-        val path = segments.drop(2).joinToString("/")
-        return buildString {
-            append(scheme).append("://").append(host).append('/')
-            if (path.isNotBlank()) append(path)
-            url.query?.let { append('?').append(it) }
-        }
-    }
-
-    private fun paramOf(url: String, key: String): String {
-        val idx = url.indexOf("$key=")
-        if (idx < 0) return ""
-        val rest = url.substring(idx + key.length + 1)
-        val end = rest.indexOf('&')
-        return if (end < 0) rest else rest.substring(0, end)
+        debug("财务2 网关业务会话数量：${cookies.size}")
     }
 
     private fun optDouble(o: JSONObject, key: String): Double {
@@ -797,6 +809,30 @@ object FinanceClient {
         val s = raw.trim()
         return if (s.length <= 4) s else "****" + s.takeLast(4)
     }
+}
+
+private fun HttpUrl.isFinanceOrigin() = isHttps && port == 443 && username.isEmpty() && password.isEmpty() &&
+    host in setOf("cwmh.buct.edu.cn", "cwcx.buct.edu.cn")
+
+/** 只接受财务查询站点签发的跳转参数。编码后的加号、斜线、等号不能在 POST 前再编码两次。 */
+internal fun financeJump(url: HttpUrl): Pair<String, String>? {
+    if (!url.isFinanceOrigin() || url.host != "cwcx.buct.edu.cn" ||
+        !url.encodedPath.trimEnd('/').equals("/gxzhcxzhb/login", true)) return null
+    // 旧门户直接拼接 Base64；其中的字面加号也属于数据。
+    val query = url.encodedQuery?.replace("+", "%2B") ?: return null
+    val params = url.newBuilder().encodedQuery(query).build()
+    val cypt = params.queryParameterValues("iCypt").singleOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    val stamp = params.queryParameterValues("iStamp").singleOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    return cypt to stamp
+}
+
+internal fun financeCallback(location: String): String? {
+    val base = "https://cwmh.buct.edu.cn/dlpt/caslogin.aspx".toHttpUrlOrNull()!!
+    val target = BuctWebVpn.businessLocation(base, location) ?: return null
+    return target.takeIf {
+        it.isHttps && it.host == base.host && it.port == base.port && it.username.isEmpty() && it.password.isEmpty() &&
+            it.encodedPath.equals(base.encodedPath, true) && !it.queryParameter("ticket").isNullOrBlank()
+    }?.toString()
 }
 
 /** 从 sidportal Cookie 头里拆出 SOURCEID_TGC 与其余 Cookie。 */

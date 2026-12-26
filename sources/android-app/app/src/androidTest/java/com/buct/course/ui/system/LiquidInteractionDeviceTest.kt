@@ -35,7 +35,7 @@ class LiquidInteractionDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val destinations = listOf(
-        BottomNavItem.Courses, BottomNavItem.Schedule, BottomNavItem.Grab,
+        BottomNavItem.Toolbox, BottomNavItem.Schedule, BottomNavItem.Friends,
         BottomNavItem.Grades, BottomNavItem.Settings
     )
 

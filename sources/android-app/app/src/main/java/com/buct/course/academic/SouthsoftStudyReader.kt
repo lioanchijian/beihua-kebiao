@@ -94,6 +94,9 @@ internal class SouthsoftStudyReader(
         val json = SouthsoftProtocol.jsonObject(response.text)
             ?: throw AcademicException(AcademicStatus.PAGE_CHANGED, "研究生系统未返回可识别的成绩数据")
 
+        if (listOf("xwklist", "fxwklist", "hjcjlist").none { json.optJSONArray(it) != null }) {
+            throw AcademicException(AcademicStatus.PAGE_CHANGED, "研究生系统未返回成绩列表")
+        }
         val grades = mutableListOf<AcademicGrade>()
         fun addRows(key: String, type: String) {
             val rows = json.optJSONArray(key) ?: return
@@ -116,7 +119,8 @@ internal class SouthsoftStudyReader(
                     term = selected.id,
                     code = row.optString("kcbh").trim(),
                     sectionId = row.optString("bjid").trim(),
-                    detail = detail
+                    detail = detail,
+                    numericScore = numeric.toDoubleOrNull()?.takeIf { it in 0.0..100.0 && score.isNotBlank() && score != "null" }
                 )
             }
         }

@@ -2,7 +2,7 @@
 
 北京化工大学的课表 App：课表、成绩、空闲教室、抢课，外加好友与课表互传。
 
-支持的教务系统：正方、强智、南软研究生（GMIS 5.x）等；具体支持范围以「设置 → 教务支持与限制」和学校实际返回为准。
+当前开发版仅支持北京化工大学本科生（正方、统一身份认证）和研究生（南软 GMIS 5.x）。研究生登录需要图形验证码，校外访问受学校网络策略限制。
 
 - 官网：https://buctkb.cn
 - 仓库：https://github.com/lioanchijian/beihua-kebiao
@@ -46,6 +46,15 @@
 - `archive/`：旧版本、浏览器临时配置、调试截图和日志
 
 ## App 构建
+
+日常验证使用独立包。在 Android 工程目录运行以下命令。
+
+```powershell
+.\gradlew.bat -PuiTestBuildType=verify :app:assembleVerify :app:assembleVerifyAndroidTest
+.\gradlew.bat -PuiTestBuildType=uiPreview :app:assembleUiPreview :app:assembleUiPreviewAndroidTest
+```
+
+`verify` 用于手动登录后的只读验证，`uiPreview` 使用演示数据。两者使用不同的应用 ID。正式构建另行执行。
 
 ```powershell
 cd sources/android-app

@@ -3,12 +3,8 @@ package com.buct.course.academic
 import com.buct.course.model.SchoolConfig
 
 enum class AcademicSystem(val id: String, val serial: Boolean) {
-    ZF("zf", false),
-    ZF_OLD("zf_old", true),
-    QZ("qz", true),
-    QZ_OLD("qz_old", true),
     SOUTHSOFT("southsoft", true),
-    AUTO("auto", true), LEGACY_ZF("legacy_zf", false);
+    LEGACY_ZF("legacy_zf", false);
 
     companion object { fun fromId(id: String?): AcademicSystem? = values().firstOrNull { it.id == id } }
 }

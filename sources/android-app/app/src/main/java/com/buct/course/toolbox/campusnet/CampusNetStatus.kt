@@ -28,7 +28,10 @@ data class CampusNetStatus(
     val walletYuan: Double? = null,
     val onlineDeviceTotal: Int = 0,
     val capturedAtMillis: Long = 0L,
-    val note: String = ""
+    val note: String = "",
+    val selfService: Boolean = false,
+    val trafficText: String = "",
+    val durationText: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("online", online)
@@ -45,6 +48,9 @@ data class CampusNetStatus(
         put("onlineDeviceTotal", onlineDeviceTotal)
         put("capturedAtMillis", capturedAtMillis)
         put("note", note)
+        put("selfService", selfService)
+        put("trafficText", trafficText)
+        put("durationText", durationText)
     }
 
     companion object {
@@ -69,7 +75,10 @@ data class CampusNetStatus(
             walletYuan = root.optDouble("walletYuan", Double.NaN).takeIf { it.isFinite() },
             onlineDeviceTotal = root.optInt("onlineDeviceTotal", 0),
             capturedAtMillis = root.optLong("capturedAtMillis", 0L),
-            note = root.optString("note", "")
+            note = root.optString("note", ""),
+            selfService = root.optBoolean("selfService", false),
+            trafficText = root.optString("trafficText", ""),
+            durationText = root.optString("durationText", "")
         )
     }
 }
