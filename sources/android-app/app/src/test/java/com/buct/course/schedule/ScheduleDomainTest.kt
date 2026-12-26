@@ -61,6 +61,58 @@ class ScheduleDomainTest {
         assertEquals(2, conflicts.single().endPeriod)
     }
 
+    @Test fun defaultTermCalendarFollowsThe2026_2027AcademicCalendar() {
+        // 校历：第一学期 2026-08-31 ~ 2027-01-17（20 周）；第二学期 2027-03-01 ~ 2027-07-11（19 周）；
+        // 暑期育人活动周（小学期）2027-07-12 ~ 07-25（2 周）。
+        assertEquals("2026-08-31", ScheduleDates.defaultFirstWeekDate("2026-2027-1"))
+        assertEquals("2027-03-01", ScheduleDates.defaultFirstWeekDate("2026-2027-2"))
+        assertEquals("2027-07-12", ScheduleDates.defaultFirstWeekDate("2026-2027-3"))
+        assertEquals(ScheduleTimeBase(firstWeekDate = "2027-03-01"), ScheduleDates.defaultTimeBase("2026-2027-2"))
+        assertNull(ScheduleDates.defaultFirstWeekDate("2026-2027-4"))
+        assertNull(ScheduleDates.defaultFirstWeekDate("bad"))
+        // 其他学年按惯例推算：距 9/1、3/1 最近的周一，7 月第二个周一
+        assertEquals("2025-09-01", ScheduleDates.defaultFirstWeekDate("2025-2026-1"))
+        assertEquals("2026-03-02", ScheduleDates.defaultFirstWeekDate("2025-2026-2"))
+        assertEquals("2026-07-13", ScheduleDates.defaultFirstWeekDate("2025-2026-3"))
+    }
+
+    @Test fun currentTermFollowsTheSchoolCalendarIntoSecondAndSummerTerms() {
+        val zone = java.util.TimeZone.getTimeZone("Asia/Shanghai")
+        fun at(year: Int, month: Int, day: Int): Long = java.util.Calendar.getInstance(zone).apply {
+            clear(); set(year, month - 1, day, 9, 0, 0)
+        }.timeInMillis
+        assertEquals("2026-2027-1", ScheduleDates.currentTermId(at(2027, 1, 10), zone))
+        assertEquals("2026-2027-1", ScheduleDates.currentTermId(at(2027, 2, 28), zone))
+        assertEquals("2026-2027-2", ScheduleDates.currentTermId(at(2027, 3, 1), zone))
+        assertEquals("2026-2027-2", ScheduleDates.currentTermId(at(2027, 7, 11), zone))
+        assertEquals("2026-2027-3", ScheduleDates.currentTermId(at(2027, 7, 12), zone))
+        assertEquals("2026-2027-3", ScheduleDates.currentTermId(at(2027, 8, 10), zone))
+        assertEquals("2027-2028-1", ScheduleDates.currentTermId(at(2027, 8, 30), zone))
+    }
+
+    @Test fun termWeeksAndLegacyMigrationWindowMatchTheCalendar() {
+        assertEquals(20, ScheduleDates.defaultTermWeeks("2026-2027-1"))
+        assertEquals(19, ScheduleDates.defaultTermWeeks("2026-2027-2"))
+        assertEquals(2, ScheduleDates.defaultTermWeeks("2026-2027-3"))
+        assertTrue(ScheduleDates.dateFallsInTerm("2026-2027-1", "2026-09-01"))
+        assertTrue(ScheduleDates.dateFallsInTerm("2026-2027-1", "2027-01-17"))
+        assertFalse(ScheduleDates.dateFallsInTerm("2026-2027-1", "2027-01-18"))
+        assertFalse(ScheduleDates.dateFallsInTerm("2026-2027-2", "2026-09-01"))
+        assertTrue(ScheduleDates.dateFallsInTerm("2026-2027-2", "2027-03-01"))
+        assertTrue(ScheduleDates.dateFallsInTerm("2026-2027-3", "2027-07-12"))
+        assertFalse(ScheduleDates.dateFallsInTerm("2026-2027-3", "2027-07-26"))
+    }
+
+    @Test fun vacationWeeksClampToTheTermsTeachingWeeks() {
+        val zone = java.util.TimeZone.getTimeZone("Asia/Shanghai")
+        fun at(year: Int, month: Int, day: Int): Long = java.util.Calendar.getInstance(zone).apply {
+            clear(); set(year, month - 1, day, 9, 0, 0)
+        }.timeInMillis
+        assertEquals(20, ScheduleDates.weekAtClamped("2026-08-31", at(2027, 2, 28), 20, zone))
+        assertEquals(1, ScheduleDates.weekAtClamped("2027-03-01", at(2027, 3, 1), 19, zone))
+        assertEquals(2, ScheduleDates.weekAtClamped("2027-07-12", at(2027, 8, 10), 2, zone))
+    }
+
     @Test fun calendarWeekUsesLocalCivilDatesAcrossDaylightSavingBoundaries() {
         val zone = java.util.TimeZone.getTimeZone("Europe/Berlin")
         val later = com.buct.course.schedule.ScheduleDates.date("2026-10-19", 2, zone = zone)!!

@@ -40,7 +40,6 @@ internal class ScheduleCacheStore(
         return known?.takeIf { it.optString("calendar") == calendar.id }
             ?.optString("term")?.let(AcademicStudyParser::term) ?: calendar
     }
-
     fun read(account: String, school: String, term: AcademicTerm): String? {
         val base = prefix(account, school)
         val keys = buildList {

@@ -1,14 +1,8 @@
 package com.buct.course.academic
 
-import java.util.Calendar
+import com.buct.course.schedule.ScheduleDates
 
 internal object AcademicStudyReader {
-    fun calendarTerm(): AcademicTerm {
-        val now = Calendar.getInstance()
-        val year = now.get(Calendar.YEAR)
-        val month = now.get(Calendar.MONTH)
-        val start = if (month >= Calendar.AUGUST) year else year - 1
-        val semester = if (month >= Calendar.AUGUST || month < Calendar.FEBRUARY) 1 else 2
-        return AcademicTerm("$start-${start + 1}-$semester")
-    }
+    /** 按北化校历判断当前学期：第一学期 → 第二学期（3 月 1 日）→ 小学期（7 月 12 日开始）。 */
+    fun calendarTerm(): AcademicTerm = AcademicTerm(ScheduleDates.currentTermId())
 }

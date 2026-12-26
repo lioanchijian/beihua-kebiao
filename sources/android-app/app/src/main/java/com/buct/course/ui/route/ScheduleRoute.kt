@@ -209,10 +209,27 @@ fun ScheduleRoute() {
     val scheduleCache = remember(context) {
         ScheduleCacheStore(context, context.getSharedPreferences("schedule_cache", android.content.Context.MODE_PRIVATE))
     }
-    val currentTerm = remember(routeAccountKey, session.token) {
+    val calendarTermId by produceState(com.buct.course.academic.AcademicStudyReader.calendarTerm().id) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            value = com.buct.course.academic.AcademicStudyReader.calendarTerm().id
+        }
+    }
+    val currentTerm = remember(routeAccountKey, session.token, calendarTermId) {
         val school = UserManager.getInstance().currentSchool
         if (school != null) scheduleCache.currentTerm(routeAccountKey, school.id)
         else com.buct.course.academic.AcademicStudyReader.calendarTerm()
+    }
+    // 冷启动 / 进程重建 / App 挂在后台跨学期时：如果之前停留在旧「本学期」，校历进入新学期后自动跟随；
+    // 用户手动回看其他学年/学期的选择不会被覆盖。
+    var knownCurrentTermId by rememberSaveable(routeAccountKey) { mutableStateOf(currentTerm.id) }
+    LaunchedEffect(currentTerm.id) {
+        if (currentTerm.id != knownCurrentTermId) {
+            if (selectedTermId.isBlank() || selectedTermId == knownCurrentTermId) {
+                selectedTermId = currentTerm.id
+            }
+            knownCurrentTermId = currentTerm.id
+        }
     }
     val selectedTerm = remember(selectedTermId, currentTerm) {
         val valid = Regex("""\d{4}-\d{4}-[1-3]""")
@@ -229,8 +246,17 @@ fun ScheduleRoute() {
     val customCourses = remember(customRevision, routeAccountKey) { settingsManager.getCustomCourses(routeAccountKey) }
     val remindersRevision = reminderScheduler.revision
     val settingsTerm = settingsTermOverride ?: resolvedTermId
-    val termTimeBase = remember(settingsTerm, remindersRevision) { reminderScheduler.timeBase(routeAccountKey, settingsTerm) }
-    val displayedTimeBase = remember(resolvedTermId, remindersRevision) { reminderScheduler.timeBase(routeAccountKey, resolvedTermId) }
+    val termTimeBase = remember(settingsTerm, remindersRevision) {
+        reminderScheduler.timeBase(routeAccountKey, settingsTerm)
+            ?: ScheduleDates.defaultTimeBase(settingsTerm)
+    }
+    val displayedTimeBase = remember(resolvedTermId, remindersRevision) {
+        reminderScheduler.timeBase(routeAccountKey, resolvedTermId)
+            ?: ScheduleDates.defaultTimeBase(resolvedTermId)
+    }
+    val termMaxWeek = remember(resolvedTermId) {
+        ScheduleDates.defaultTermWeeks(resolvedTermId) ?: com.buct.course.schedule.ScheduleMaxWeeks
+    }
     fun periodTimesFor(base: ScheduleTimeBase?): List<ScheduleSettingsManager.PeriodTime> = settingsManager.getPeriodTimes().map {
         it.copy(startTime = base?.periodStarts?.get(it.period) ?: it.startTime, endTime = base?.periodEnds?.get(it.period) ?: it.endTime)
     }
@@ -426,22 +452,26 @@ fun ScheduleRoute() {
     }
     LaunchedEffect(resolvedTermId) {
         if (resolvedTermId.isNotBlank() && selectedTerm == currentTerm) {
-            reminderScheduler.migrateLegacyTimeBase(routeAccountKey, resolvedTermId, ScheduleTimeBase(
-                ScheduleTimeBase.dateFromMillis(settingsManager.semesterStartDate), periodTimes.associate { it.period to it.startTime },
-                periodTimes.associate { it.period to it.endTime }))
+            val legacyDate = ScheduleTimeBase.dateFromMillis(settingsManager.semesterStartDate)
+            // 单学期时代的旧开学日期只能迁移到它实际所属的学期，不能覆盖第二学期 / 小学期的校历日期。
+            if (ScheduleDates.dateFallsInTerm(resolvedTermId, legacyDate)) {
+                reminderScheduler.migrateLegacyTimeBase(routeAccountKey, resolvedTermId, ScheduleTimeBase(
+                    legacyDate, periodTimes.associate { it.period to it.startTime },
+                    periodTimes.associate { it.period to it.endTime }))
+            }
         }
     }
     LaunchedEffect(displayedTimeBase) {
         periodTimes = periodTimesFor(displayedTimeBase).map { PeriodTimeUi(it.period, it.startTime, it.endTime) }
     }
-    LaunchedEffect(resolvedTermId, displayedTimeBase?.firstWeekDate) {
+    LaunchedEffect(resolvedTermId, displayedTimeBase?.firstWeekDate, termMaxWeek) {
         if (resolvedTermId.isBlank()) return@LaunchedEffect
         val calendar = "$resolvedTermId|${displayedTimeBase?.firstWeekDate.orEmpty()}"
         // Apply date changes when saved, including system-back dismissal. Retain a
         // browsed week across page restoration and unrelated reminder/time changes.
         if (appliedCalendar != calendar) {
             appliedCalendar = calendar
-            currentWeek = ScheduleDates.weekAt(displayedTimeBase?.firstWeekDate, System.currentTimeMillis()) ?: 1
+            currentWeek = ScheduleDates.weekAtClamped(displayedTimeBase?.firstWeekDate, System.currentTimeMillis(), termMaxWeek)
         }
     }
     LaunchedEffect(undoDeadline) {
@@ -456,7 +486,7 @@ fun ScheduleRoute() {
     val todayCalendar = remember { Calendar.getInstance() }
     val todayWeekday = remember { ((todayCalendar.get(Calendar.DAY_OF_WEEK) + 5) % 7) + 1 }
     val todayWeekNumber = displayedTimeBase?.firstWeekDate?.let {
-        com.buct.course.schedule.ScheduleDates.weekAt(it, System.currentTimeMillis())
+        com.buct.course.schedule.ScheduleDates.weekAtClamped(it, System.currentTimeMillis(), termMaxWeek)
     } ?: 1
     Box(Modifier.fillMaxSize()) {
     CompositionLocalProvider(com.buct.course.ui.screen.LocalScheduleFocus provides focusRegistry) {
