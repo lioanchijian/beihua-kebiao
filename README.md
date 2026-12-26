@@ -6,6 +6,7 @@
 
 - 官网：https://buctkb.cn
 - 仓库：https://github.com/lioanchijian/beihua-kebiao
+- QQ 交流群：1139254910
 - 许可证：[GPL-3.0](LICENSE)
 - 爱发电：https://ifdian.net/a/buctkb
 
@@ -87,9 +88,9 @@ app\build\outputs\apk\release\app-release.apk
 
 ## 当前版本
 
-- App：`1.0.9.23 (113)`
+- App：`1.0.9.24 (114)`
 - 签名：`1.0.9.19` 为旧 debug 证书桥接版；`1.0.9.20` 起为正式 release 证书（v3 lineage 轮换）
-- 网站：`1.0.9.23`
+- 网站：`1.0.9.24`
 - 统计接口：`https://buctkb.cn/api/stats/ping`
 
 ## 开源协议
