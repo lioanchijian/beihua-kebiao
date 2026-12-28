@@ -25,10 +25,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -63,6 +69,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +86,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.text.font.FontWeight
@@ -85,12 +95,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.buct.course.model.Course
+import com.buct.course.network.viewOnlyReason
 import com.buct.course.academic.catalogGroupKey
 import com.buct.course.academic.catalogSelectionKey
 import com.buct.course.utils.CourseParser
 import com.buct.course.ui.system.GlassPullRefreshBox
 import com.buct.course.ui.system.PagePadding
 import com.buct.course.ui.system.SystemCard
+import com.buct.course.ui.system.SystemCompactSegmentedControl
 import com.buct.course.ui.system.SystemEmptyState
 import com.buct.course.ui.system.SystemLoadingState
 import com.buct.course.ui.system.SystemStatusBadge
@@ -116,9 +128,7 @@ fun CourseListScreen(
     onBatchSelect: (List<Course>) -> Unit = {},
     isBatchSelecting: Boolean = false,
     onFetchDetails: (List<Course>, (Boolean) -> Unit) -> Unit = { _, callback -> callback(true) },
-    isPreloading: Boolean = false,
-    preloadProgress: Float = 0f,
-    preloadedGroupIds: Set<String> = emptySet(),
+    detailsGeneration: Int? = null,
     isDetailsReady: Boolean = false,
     onAddToQueue: (Course) -> Unit = {},
     onSetTargetCourse: (Course) -> Unit = {},
@@ -140,23 +150,30 @@ fun CourseListScreen(
     isFilterOptionsLoading: Boolean = false,
     filterOptionsMessage: String = "筛选条件加载失败，请下拉刷新重试",
     filterCategories: List<CourseParser.FilterCategory> = emptyList(),
-    showTargetAction: Boolean = true
+    showTargetAction: Boolean = true,
+    categoryNames: List<String> = emptyList(),
+    selectedCategory: String? = null,
+    onCategorySelected: (String) -> Unit = {},
+    hasSearchQuery: Boolean = false,
+    catalogMessage: String? = null,
+    detailErrors: Map<String, String> = emptyMap()
 ) {
     val reduceMotion = com.buct.course.ui.system.rememberGlassAccessibilityMode().reduceMotion
-    val listState = rememberLazyListState()
+    val listState = key(selectedCategory) { rememberLazyListState() }
     var filterContainerBounds by remember { mutableStateOf(Rect.Zero) }
-    val expandedGroups = rememberSaveable(saver = mapSaver(
+    // 本科详情必须从当前轮次加载，不能在进程重建后仅恢复展开标记。
+    val expandedGroups = if (detailsGeneration != null) {
+        remember(detailsGeneration) { mutableStateMapOf<String, Boolean>() }
+    } else rememberSaveable(saver = mapSaver(
         save = { it.toMap() },
         restore = { saved -> mutableStateMapOf<String, Boolean>().apply {
             saved.forEach { (key, value) -> put(key, value as Boolean) }
         } }
     )) { mutableStateMapOf<String, Boolean>() }
-    val loadingGroups = remember { mutableStateMapOf<String, Boolean>() }
-    val loadedGroups = remember { mutableStateMapOf<String, Boolean>() }
+    val loadingGroups = remember(detailsGeneration) { mutableStateMapOf<String, Boolean>() }
+    val loadedGroups = remember(detailsGeneration) { mutableStateMapOf<String, Boolean>() }
 
-    val groupedCourses = remember(courses) {
-        courses.groupBy { it.catalogGroupKey() to it.name.orEmpty() }.toList()
-    }
+    val groupedCourses = courses.groupBy { it.catalogGroupKey() to it.name.orEmpty() }.toList()
 
     // 课程列表的捕获层。筛选面板是列表的【兄弟】节点、不在这一层内，
     // 所以采样「壁纸 + 这一层」不构成自采样，面板边缘能真实折射课程卡片。
@@ -179,6 +196,17 @@ fun CourseListScreen(
             .fillMaxSize()
             .background(Color.Transparent)
     ) {
+        if (categoryNames.isNotEmpty()) {
+            CourseCategoryTabs(categoryNames, selectedCategory, onCategorySelected)
+        }
+        if (catalogMessage != null && courses.isNotEmpty()) {
+            Text(
+                catalogMessage,
+                Modifier.padding(horizontal = PagePadding, vertical = 6.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
         if (isBatchSelecting) {
             LinearProgressIndicator(
                 modifier = Modifier
@@ -186,13 +214,6 @@ fun CourseListScreen(
                     .height(3.dp),
                 color = NeuPrimary,
                 trackColor = MaterialTheme.colorScheme.secondaryContainer
-            )
-        }
-
-        AnimatedVisibility(visible = isPreloading, enter = ModuleMotion.expand(reduceMotion), exit = ModuleMotion.collapse(reduceMotion)) {
-            PreloadBanner(
-                preloadProgress = preloadProgress,
-                readyCount = preloadedGroupIds.size
             )
         }
 
@@ -222,15 +243,25 @@ fun CourseListScreen(
                 when {
                     isLoading && courses.isEmpty() -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            SystemLoadingState(text = "正在加载课程列表…")
+                            SystemLoadingState(text = "正在加载${selectedCategory ?: "课程列表"}…")
                         }
                     }
 
                     courses.isEmpty() -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            val filtered = hasSearchQuery || activeFilter?.isEmpty() == false
                             SystemEmptyState(
-                                title = "暂无可选课程",
-                                message = "下拉刷新获取最新数据"
+                                title = when {
+                                    catalogMessage != null -> "课程暂未加载完成"
+                                    filtered -> "没有匹配的课程"
+                                    selectedCategory != null -> "本分类暂无课程"
+                                    else -> "暂无可选课程"
+                                },
+                                message = catalogMessage ?: when {
+                                    filtered && categoryNames.size > 1 -> "试试切换分类或调整查询条件"
+                                    filtered -> "试试调整查询条件"
+                                    else -> "下拉刷新获取最新数据"
+                                }
                             )
                         }
                     }
@@ -269,7 +300,9 @@ fun CourseListScreen(
                                     isExpanded = isExpanded,
                                     isLoading = loadingGroups[groupId] == true,
                                     isDetailsReady = isDetailsReady,
+                                    detailError = detailErrors[groupId],
                                     onExpandClick = {
+                                        if (loadingGroups[groupId] == true) return@CourseGroupItem
                                         if (!isExpanded && loadedGroups[groupId] != true) {
                                             loadingGroups[groupId] = true
                                             onFetchDetails(classes) { success ->
@@ -292,7 +325,7 @@ fun CourseListScreen(
                                     onAddToQueue = onAddToQueue,
                                     onSetTargetCourse = onSetTargetCourse,
                                     showTargetAction = showTargetAction,
-                                    onSetFuzzyMatchTarget = onSetFuzzyMatchTarget
+                                    onSetFuzzyMatchTarget = onSetFuzzyMatchTarget.takeIf { isDetailsReady }
                                 )
                             }
                         }
@@ -318,6 +351,56 @@ fun CourseListScreen(
                 containerBounds = filterContainerBounds,
                 onDismiss = onToggleFilterPanel
             )
+        }
+    }
+}
+
+/** 沿用财务页的玻璃分段栏。大字或额外分类放不下时，使用筛选面板的玻璃标签。 */
+@Composable
+internal fun CourseCategoryTabs(names: List<String>, selected: String?, onSelect: (String) -> Unit) {
+    if (names.size < 2) return
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold)
+    val needed = remember(names, measurer, style, density) {
+        val widest = names.maxOf { measurer.measure(it, style, maxLines = 1).size.width }
+        with(density) { 6.dp + (widest.toDp() + 14.dp) * names.size }
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(horizontal = PagePadding).padding(top = 8.dp)
+            .testTag("course-categories")
+    ) {
+        if (maxWidth >= needed) {
+            SystemCompactSegmentedControl(
+                options = names,
+                selectedIndex = names.indexOf(selected).coerceAtLeast(0),
+                onSelect = { onSelect(names[it]) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else {
+            // 续期、返回可选页或系统字号变化时，让恢复的分类也出现在可见区域。
+            val selectedTab = remember { BringIntoViewRequester() }
+            LaunchedEffect(names, selected, maxWidth, density) {
+                // BoxWithConstraints 在测量时才创建子项，等布局完成后再取选中标签的位置。
+                androidx.compose.runtime.withFrameNanos { }
+                selectedTab.bringIntoView()
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()).selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                names.forEach { name ->
+                    val active = selected == name
+                    Box(
+                        Modifier.heightIn(min = 44.dp)
+                            .then(if (active) Modifier.bringIntoViewRequester(selectedTab) else Modifier)
+                            .selectable(active, role = Role.Tab, onClick = { onSelect(name) }),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GlassFilterChip(name, active)
+                    }
+                }
+            }
         }
     }
 }
@@ -392,51 +475,6 @@ private fun BoxScope.FilterPanelOverlay(
     }
 }
 
-@Composable
-private fun PreloadBanner(
-    preloadProgress: Float,
-    readyCount: Int
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = PagePadding, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "正在预加载课程详情",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "${(preloadProgress * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            LinearProgressIndicator(
-                progress = { preloadProgress },
-                modifier = Modifier.fillMaxWidth(),
-                color = NeuPrimary,
-                trackColor = MaterialTheme.colorScheme.surface
-            )
-            Text(
-                text = if (readyCount > 0) "已准备 $readyCount 个课程分组" else "正在获取可展开详情所需标识",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CourseGroupItem(
@@ -446,6 +484,7 @@ fun CourseGroupItem(
     isExpanded: Boolean,
     isLoading: Boolean = false,
     isDetailsReady: Boolean = false,
+    detailError: String? = null,
     onExpandClick: () -> Unit,
     isMultiSelectMode: Boolean,
     selectedClassIds: Set<String>,
@@ -521,6 +560,13 @@ fun CourseGroupItem(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (detailError != null && !isExpanded && !isLoading) {
+                                Text(
+                                    text = detailError,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         }
                     }
 
@@ -613,6 +659,7 @@ fun TeachingClassRow(
     onSetTargetCourse: () -> Unit = {},
     showTargetAction: Boolean = true
 ) {
+    val viewOnly = course.viewOnlyReason() != null
     val teacher = course.teacher.ifBlank { "未提供教师" }
     val displayName = course.jxbmc.ifBlank { teacher }
     val capacityColor = when {
@@ -636,11 +683,11 @@ fun TeachingClassRow(
             .combinedClickable(
                 onClick = {
                     if (isMultiSelectMode) {
-                        if (!course.isSelected) onToggleSelection(isChecked)
+                        if (!course.isSelected && !viewOnly) onToggleSelection(isChecked)
                     } else onClick()
                 },
                 onLongClick = {
-                    if (!isMultiSelectMode && !course.isSelected) onLongClick()
+                    if (!isMultiSelectMode && !course.isSelected && !viewOnly) onLongClick()
                 }
             )
             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -653,7 +700,7 @@ fun TeachingClassRow(
             if (isMultiSelectMode) Checkbox(
                 checked = isChecked,
                 onCheckedChange = { onToggleSelection(isChecked) },
-                enabled = !course.isSelected,
+                enabled = !course.isSelected && !viewOnly,
                 colors = CheckboxDefaults.colors(checkedColor = NeuPrimary)
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -679,6 +726,8 @@ fun TeachingClassRow(
             }
             if (course.isSelected) {
                 SystemStatusBadge("已选", SystemTone.Success)
+            } else if (viewOnly) {
+                SystemStatusBadge("禁选", SystemTone.Neutral)
             } else if (!isMultiSelectMode) {
                 if (showTargetAction) com.buct.course.ui.system.SystemIconButton(
                     onClick = onSetTargetCourse,

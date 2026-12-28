@@ -339,7 +339,7 @@ public class CourseApiClient {
         }
 
         // 获取选课页面参数 (Index页面) - 强制网络刷新
-        public void fetchCourseParams(SchoolConfig school, Callback callback) {
+        public Call fetchCourseParams(SchoolConfig school, Callback callback) {
                 String url = school.getCourseSelectionParamsUrl();
                 Log.d(TAG, "Fetching course params from: " + url);
 
@@ -347,7 +347,9 @@ public class CourseApiClient {
                                 .url(url)
                                 .cacheControl(okhttp3.CacheControl.FORCE_NETWORK) // Prevent caching
                                 .build();
-                client.newCall(request).enqueue(sessionBound(callback));
+                Call call = client.newCall(request);
+                call.enqueue(sessionBound(callback));
+                return call;
         }
 
         public void fetchCourseParams(SchoolConfig school, String accountStorageKey, Callback callback) {
@@ -365,9 +367,9 @@ public class CourseApiClient {
 
         // 🔧 xkkz 参数名自适应版本：xkkzKey 为 "xkkz_id"（旧版）或 "xkkz_xh"（正方 V9）
         // 注意：Java 重载无法与 accountStorageKey 版本区分（同为 String），故用独立方法名
-        public void fetchCourseDisplayParamsWithKey(SchoolConfig school, String xkkzValue, String kklxdm,
+        public Call fetchCourseDisplayParamsWithKey(SchoolConfig school, String xkkzValue, String kklxdm,
                         String njdm_id, String zyh_id, String xkkzKey, Callback callback) {
-                fetchCourseDisplayParamsInternal(school, xkkzValue, kklxdm, njdm_id, zyh_id, xkkzKey, callback);
+                return fetchCourseDisplayParamsInternal(school, xkkzValue, kklxdm, njdm_id, zyh_id, xkkzKey, callback);
         }
 
         public void fetchCourseDisplayParamsWithKey(SchoolConfig school, String xkkzValue, String kklxdm,
@@ -378,7 +380,7 @@ public class CourseApiClient {
                 });
         }
 
-        private void fetchCourseDisplayParamsInternal(SchoolConfig school, String xkkzValue, String kklxdm,
+        private Call fetchCourseDisplayParamsInternal(SchoolConfig school, String xkkzValue, String kklxdm,
                         String njdm_id, String zyh_id, String xkkzKey, Callback callback) {
                 // URL: zzxkyzb_cxZzxkYzbDisplay.html
                 String url = school.getFullBasePath() + school.courseDisplayPath + "?gnmkdm=" + school.courseGnmkdm;
@@ -394,7 +396,6 @@ public class CourseApiClient {
                                 "&kspage=0" +
                                 "&jspage=0";
 
-                Log.d(TAG, "Display POST body: " + postBody);
 
                 Request request = createRequestBuilder(school)
                                 .url(url)
@@ -402,7 +403,9 @@ public class CourseApiClient {
                                 .post(okhttp3.RequestBody.create(postBody,
                                                 okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
                                 .build();
-                client.newCall(request).enqueue(sessionBound(callback));
+                Call call = client.newCall(request);
+                call.enqueue(sessionBound(callback));
+                return call;
         }
 
         public void fetchCourseDisplayParams(SchoolConfig school, String xkkz_id, String kklxdm,
@@ -432,7 +435,6 @@ public class CourseApiClient {
                                 "&jspage=0";
 
                 Log.d(TAG, "Sync fetching display params from: " + url);
-                Log.d(TAG, "Sync display POST body: " + postBody);
 
                 Request request = createRequestBuilder(school)
                                 .url(url)
@@ -452,7 +454,7 @@ public class CourseApiClient {
         }
 
         // 获取可选课程列表
-        public void fetchAvailableCourses(SchoolConfig school, String postBody, Callback callback) {
+        public Call fetchAvailableCourses(SchoolConfig school, String postBody, Callback callback) {
                 String url = school.getAvailableCoursesUrl();
                 Log.d(TAG, "Fetching available courses from: " + url);
 
@@ -466,13 +468,14 @@ public class CourseApiClient {
                                         okhttp3.MediaType.parse("application/x-www-form-urlencoded")));
                 }
 
-                client.newCall(builder.build()).enqueue(sessionBound(callback));
+                Call call = client.newCall(builder.build());
+                call.enqueue(sessionBound(callback));
+                return call;
         }
 
         public String fetchAvailableCoursesSync(SchoolConfig school, String postBody) {
                 String url = school.getAvailableCoursesUrl();
                 Log.d(TAG, "Sync fetching available courses from: " + url);
-                Log.d(TAG, "Sync available courses POST body: " + postBody);
 
                 Request.Builder builder = createRequestBuilder(school)
                                 .url(url)
@@ -600,10 +603,9 @@ public class CourseApiClient {
         }
 
         // 获取选课详情 (Step 2: 获取加密的do_jxb_id) - 完整参数版本
-        public void fetchCourseSelectionDetails(SchoolConfig school, String postBody, Callback callback) {
+        public Call fetchCourseSelectionDetails(SchoolConfig school, String postBody, Callback callback) {
                 String url = school.getCourseSelectionDetailsUrl();
                 Log.d(TAG, "Fetching course selection details from: " + url);
-                Log.d(TAG, "Details POST body: " + postBody);
 
                 Request request = createRequestBuilder(school)
                                 .url(url)
@@ -614,7 +616,9 @@ public class CourseApiClient {
                                                 okhttp3.MediaType.parse("application/x-www-form-urlencoded")))
                                 .build();
 
-                client.newCall(request).enqueue(sessionBound(callback));
+                Call call = client.newCall(request);
+                call.enqueue(sessionBound(callback));
+                return call;
         }
 
         public void fetchCourseSelectionDetails(SchoolConfig school, String postBody, String accountStorageKey, Callback callback) {
@@ -642,7 +646,6 @@ public class CourseApiClient {
                                 "&rwlx=" + (rwlx != null ? rwlx : "1") +
                                 "&xklc=" + (xklc != null ? xklc : "2");
 
-                Log.d(TAG, "Details POST body: " + postBody);
 
                 Request request = createRequestBuilder(school)
                                 .url(url)
@@ -1042,7 +1045,6 @@ public class CourseApiClient {
         public String fetchCourseSelectionDetailsSync(SchoolConfig school, String postBody) {
                 String url = school.getCourseSelectionDetailsUrl();
                 Log.d(TAG, "Sync fetching course selection details from: " + url);
-                Log.d(TAG, "Details POST body: " + postBody);
 
                 Request request = createRequestBuilder(school)
                                 .url(url)

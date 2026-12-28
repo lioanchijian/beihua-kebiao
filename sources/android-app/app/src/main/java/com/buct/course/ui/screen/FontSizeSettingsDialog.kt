@@ -1,36 +1,28 @@
 package com.buct.course.ui.screen
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.buct.course.manager.FontScaleManager
-import com.buct.course.ui.system.GlassTextField
 import com.buct.course.ui.system.SystemDialog
 import com.buct.course.ui.system.SystemPrimaryButton
 import com.buct.course.ui.system.SystemSecondaryButton
@@ -78,6 +70,7 @@ fun FontSizeSettingsDialog(onDismiss: () -> Unit) {
     }
 
     SystemDialog(
+        glassButtons = true,
         onDismissRequest = {
             commitAll()
             onDismiss()
@@ -108,66 +101,33 @@ fun FontSizeSettingsDialog(onDismiss: () -> Unit) {
             )
         }
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             FontSizePreviewCard()
 
             Spacer(Modifier.height(16.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Slider(
-                    value = current,
-                    onValueChange = {
-                        current = it
-                        percentText = FontScaleManager.percentOf(it).toString()
-                        FontScaleManager.preview(it)
-                    },
-                    onValueChangeFinished = { FontScaleManager.commit(current) },
-                    valueRange = FontScaleManager.MIN_SCALE..FontScaleManager.MAX_SCALE,
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(10.dp))
-                GlassTextField(
-                    value = percentText,
-                    onValueChange = { raw ->
-                        val digits = raw.filter { it.isDigit() }.take(3)
-                        percentText = digits
-                        if (digits.isNotEmpty()) applyPercent(digits)
-                    },
-                    modifier = Modifier.width(62.dp),
-                    placeholder = "100",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    minHeight = 44.dp
-                )
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text = "%",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            SettingsValueRow(
+                value = current,
+                range = FontScaleManager.MIN_SCALE..FontScaleManager.MAX_SCALE,
+                draft = percentText,
+                unit = "%",
+                onSlide = {
+                    current = it
+                    percentText = FontScaleManager.percentOf(it).toString()
+                    FontScaleManager.preview(it)
+                },
+                onFinish = { FontScaleManager.commit(current) },
+                onInput = { percentText = it; applyPercent(it) },
+                sliderModifier = Modifier.testTag("font-scale-slider")
+            )
 
             Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FontScaleManager.presets.forEach { preset ->
-                    FontScaleChip(
-                        selected = abs(current - preset.scale) < 0.005f,
-                        label = "${preset.percent}%",
-                        onClick = { pickPreset(preset.scale) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
+            val presets = FontScaleManager.presets
+            SettingsPresets(
+                labels = presets.map { "${it.percent}%" },
+                selectedIndex = presets.indexOfFirst { abs(current - it.scale) < 0.005f },
+                onSelect = { pickPreset(presets[it].scale) }
+            )
 
             Spacer(Modifier.height(12.dp))
 
@@ -213,36 +173,6 @@ private fun FontSizePreviewCard() {
             text = "1-16 周 · 第 3-4 节",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary,
-            maxLines = 1
-        )
-    }
-}
-
-/** 五档吸附按钮：等宽排列，选中态跟随滑杆位置。 */
-@Composable
-private fun FontScaleChip(
-    selected: Boolean,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .height(32.dp)
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                RoundedCornerShape(9.dp)
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1
         )
     }

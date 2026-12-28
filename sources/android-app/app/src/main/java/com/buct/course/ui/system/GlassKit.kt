@@ -194,6 +194,7 @@ fun InsetGroupedRow(
     iconTint: Color = NeuPrimary,
     titleColor: Color = MaterialTheme.colorScheme.onSurface,
     titleMaxLines: Int = 2,
+    subtitleMaxLines: Int = 2,
     trailing: @Composable (() -> Unit)? = null,
     showDivider: Boolean = true,
     enabled: Boolean = true,
@@ -234,7 +235,7 @@ fun InsetGroupedRow(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = subtitleMaxLines,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

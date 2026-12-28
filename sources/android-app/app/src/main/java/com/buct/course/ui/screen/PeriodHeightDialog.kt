@@ -1,37 +1,30 @@
 package com.buct.course.ui.screen
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.buct.course.manager.ScheduleSettingsManager
-import com.buct.course.ui.system.GlassTextField
 import com.buct.course.ui.system.SystemDialog
 import com.buct.course.ui.system.SystemPrimaryButton
 import com.buct.course.ui.system.SystemSecondaryButton
@@ -83,6 +76,7 @@ fun PeriodHeightDialog(
         .roundToInt().coerceIn(3, 30)
 
     SystemDialog(
+        glassButtons = true,
         onDismissRequest = {
             commitDraft()
             onDismiss()
@@ -116,7 +110,7 @@ fun PeriodHeightDialog(
             )
         }
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             // 预览：一块真实高度的课程格，直观看到松紧
             Box(
                 modifier = Modifier
@@ -159,64 +153,26 @@ fun PeriodHeightDialog(
 
             Spacer(Modifier.height(14.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Slider(
-                    value = current.toFloat(),
-                    onValueChange = {
-                        current = it.roundToInt()
-                        draft = current.toString()
-                    },
-                    onValueChangeFinished = { manager.periodHeight = current },
-                    valueRange = minHeight.toFloat()..maxHeight.toFloat(),
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(10.dp))
-                GlassTextField(
-                    value = draft,
-                    onValueChange = { raw ->
-                        // 只保留数字，且**不回写**成夹取后的值：
-                        // 打字过程中顺手改写会让"删空再输"变成 32 → 320 → 112 的跳变。
-                        val digits = raw.filter { it.isDigit() }.take(3)
-                        draft = digits
-                        digits.toIntOrNull()?.let { typed ->
-                            current = typed.coerceIn(minHeight, maxHeight)
-                        }
-                    },
-                    modifier = Modifier.width(62.dp),
-                    placeholder = "84",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    minHeight = 44.dp
-                )
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text = "dp",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            SettingsValueRow(
+                value = current.toFloat(),
+                range = minHeight.toFloat()..maxHeight.toFloat(),
+                draft = draft,
+                unit = "dp",
+                onSlide = { current = it.roundToInt(); draft = current.toString() },
+                onFinish = { manager.periodHeight = current },
+                onInput = { digits ->
+                    draft = digits
+                    digits.toIntOrNull()?.let { current = it.coerceIn(minHeight, maxHeight) }
+                }
+            )
 
             Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                ScheduleSettingsManager.periodHeightPresets.forEach { preset ->
-                    PeriodHeightChip(
-                        selected = current == preset,
-                        label = preset.toString(),
-                        onClick = { applyPreset(preset) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
+            val presets = ScheduleSettingsManager.periodHeightPresets
+            SettingsPresets(
+                labels = presets.map { it.toString() },
+                selectedIndex = presets.indexOf(current),
+                onSelect = { applyPreset(presets[it]) }
+            )
 
             Spacer(Modifier.height(12.dp))
 
@@ -228,34 +184,5 @@ fun PeriodHeightDialog(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-    }
-}
-
-@Composable
-private fun PeriodHeightChip(
-    selected: Boolean,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .height(32.dp)
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                RoundedCornerShape(9.dp)
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
-        )
     }
 }

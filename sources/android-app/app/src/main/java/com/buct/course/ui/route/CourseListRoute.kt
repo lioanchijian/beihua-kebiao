@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.buct.course.demo.DemoData
+import com.buct.course.academic.catalogGroupKey
+import com.buct.course.academic.catalogSelectionKey
 import com.buct.course.manager.CourseCacheManager
 import com.buct.course.manager.SmartSelector
 import com.buct.course.manager.UserManager
@@ -29,7 +31,19 @@ import com.buct.course.utils.CourseParser
 import com.buct.course.utils.CourseNameKit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.buct.course.manager.SessionToken
+import com.buct.course.model.CourseFilter
+import com.buct.course.network.BuctCourseCatalog
+import com.buct.course.network.BuctCourseQueries
+import com.buct.course.network.CourseTabParam
+import com.buct.course.network.SessionExpiredException
+import com.buct.course.network.selectionWindow
+import com.buct.course.network.viewOnlyReason
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
@@ -73,12 +87,12 @@ import com.kyant.backdrop.effects.vibrancy
  */
 private val SegmentedPressSlack = 10.dp
 
-private data class CourseTabParam(
-    val kklxdm: String,
-    val xkkzId: String,
-    val njdmId: String,
-    val zyhId: String
-)
+private fun catalogMessage(error: Exception, fallback: String): String = when (error) {
+    is BuctCourseCatalog.DetailError -> error.message ?: fallback
+    is SessionExpiredException -> "登录状态已过期，请更新登录状态后刷新"
+    is TimeoutCancellationException -> "教务查询超时，请重试"
+    else -> fallback
+}
 
 private const val CourseRouteSnapshotMaxAgeMs = 5 * 60 * 1000L
 
@@ -92,10 +106,8 @@ private data class CourseListRouteSnapshot(
     val searchQuery: String,
     val isMultiSelectMode: Boolean,
     val selectedClassIds: Set<String>,
-    val preloadedGroupIds: Set<String>,
-    val hasPreloadedOnce: Boolean,
     val courseParams: Map<String, String>?,
-    val displayParams: Map<String, String>,
+    val session: SessionToken,
     val courseTabs: List<CourseTabParam>,
     val activeFilter: com.buct.course.model.CourseFilter?,
     val draftFilter: com.buct.course.model.CourseFilter,
@@ -113,36 +125,6 @@ private object CourseListRouteMemoryCache {
     fun put(accountKey: String, snapshot: CourseListRouteSnapshot) {
         snapshots[accountKey] = snapshot
     }
-}
-
-private fun parseCourseTabParamsFromIndexHtml(html: String, indexParams: Map<String, String>): List<CourseTabParam> {
-    val tabs = mutableListOf<CourseTabParam>()
-    val queryCoursePattern = """queryCourse\s*\(\s*this\s*,\s*['\"]([^'\"]*)['\"]\s*,\s*['\"]([^'\"]*)['\"]\s*,\s*['\"]([^'\"]*)['\"]\s*,\s*['\"]([^'\"]*)['\"]\s*\)""".toRegex()
-    queryCoursePattern.findAll(html).forEach { match ->
-        tabs.add(CourseTabParam(match.groupValues[1], match.groupValues[2], match.groupValues[3], match.groupValues[4]))
-    }
-    if (tabs.isNotEmpty()) return tabs.distinctBy { "${it.kklxdm}_${it.xkkzId}_${it.njdmId}_${it.zyhId}" }
-
-    return listOf(
-        CourseTabParam(
-            indexParams["firstKklxdm"] ?: indexParams["kklxdm"] ?: "10",
-            com.buct.course.utils.CourseNameKit.resolveIndexXkkz(indexParams),
-            indexParams["njdm_id"] ?: "2024",
-            indexParams["zyh_id"] ?: ""
-        )
-    )
-}
-
-private fun parseInputParamsFromHtml(html: String): Map<String, String> {
-    val params = mutableMapOf<String, String>()
-    val pattern = """<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"[^>]*>""".toRegex()
-    pattern.findAll(html).forEach { match -> params[match.groupValues[1]] = match.groupValues[2] }
-    val reversePattern = """<input[^>]*value="([^"]*)"[^>]*name="([^"]+)"[^>]*>""".toRegex()
-    reversePattern.findAll(html).forEach { match ->
-        val name = match.groupValues[2]
-        if (!params.containsKey(name)) params[name] = match.groupValues[1]
-    }
-    return params
 }
 
 private data class RuntimeFilterSource(
@@ -179,11 +161,11 @@ private fun runtimeFilterSources(indexParams: Map<String, String>): List<Runtime
 private fun loadFilterCategoriesFromRuntimeSource(
     school: SchoolConfig,
     indexHtml: String,
+    indexParams: Map<String, String>,
     parsedFromHtml: List<CourseParser.FilterCategory> = CourseParser.parseFilterOptions(indexHtml)
 ): List<CourseParser.FilterCategory> {
     if (parsedFromHtml.isNotEmpty()) return parsedFromHtml
 
-    val indexParams = parseInputParamsFromHtml(indexHtml)
     val categories = mutableListOf<CourseParser.FilterCategory>()
     val api = CourseApiClient.getInstance()
 
@@ -238,35 +220,41 @@ fun CourseListRoute() {
         AcademicCourseListRoute(academicSchool)
         return
     }
+    val session by UserManager.getInstance().sessionState.state.collectAsState()
+    // 续期会重建整个工具箱子页面。账号级页面状态只保留分类名，不能保留旧轮次参数。
+    val category = com.buct.course.ui.system.rememberPageData<String?>("buct.courses.category") { null }
+    key(session.token) { BuctCourseListRoute(session.token, category) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BuctCourseListRoute(boundSession: SessionToken, category: MutableState<String?>) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isDemoMode = remember { UserManager.getInstance().isDemoMode }
-    val routeAccountKey = remember { UserManager.getInstance().currentAccountStorageKey }
-    val session by UserManager.getInstance().sessionState.state.collectAsState()
-    val boundSession = session.token
+    val routeAccountKey = boundSession.accountStorageKey
     val requests = remember { com.buct.course.manager.SessionRequestGate(UserManager.getInstance().sessionState) }
-    val initialSession = remember { boundSession }
     DisposableEffect(requests) { onDispose { requests.cancelAll() } }
     val restoredSnapshot = remember(routeAccountKey) {
-        CourseListRouteMemoryCache.get(routeAccountKey)
+        CourseListRouteMemoryCache.get(routeAccountKey)?.takeIf { it.session == boundSession }
     }
-    var hasInitializedRoute by remember(routeAccountKey) {
-        mutableStateOf(restoredSnapshot != null)
-    }
-    var skipFirstSelectedCoursesReload by remember(routeAccountKey) {
-        mutableStateOf(restoredSnapshot != null)
-    }
-    
+    var catalogJob by remember { mutableStateOf<Job?>(null) }
+    var detailRevision by remember { mutableIntStateOf(0) }
+    val detailErrors = remember { mutableStateMapOf<String, String>() }
+    var hasFreshCatalog by remember { mutableStateOf(restoredSnapshot != null) }
+    var failedCategories by remember { mutableStateOf(emptySet<String>()) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
+
     // Data State
     var courses by remember(routeAccountKey) {
-        mutableStateOf(restoredSnapshot?.courses ?: emptyList())
+        mutableStateOf(restoredSnapshot?.courses ?: emptyList(), referentialEqualityPolicy())
     }
     var allCourses by remember(routeAccountKey) {
-        mutableStateOf(restoredSnapshot?.allCourses ?: emptyList())
+        mutableStateOf(restoredSnapshot?.allCourses ?: emptyList(), referentialEqualityPolicy())
     }
     var isLoading by remember { mutableStateOf(false) }
-    var selectedRevision by remember(session.token) { mutableIntStateOf(0) }
-    var selectedLoading by remember(session.token) { mutableStateOf(false) }
+    var selectedRevision by remember(boundSession) { mutableIntStateOf(0) }
+    var selectedLoading by remember(boundSession) { mutableStateOf(false) }
     var isBatchSelecting by remember { mutableStateOf(false) }
     
     // UI State
@@ -291,26 +279,20 @@ fun CourseListRoute() {
         mutableStateOf(restoredSnapshot?.selectedClassIds ?: emptySet())
     }
     
-    // Preload State
-    var isPreloading by remember { mutableStateOf(false) }
-    var preloadProgress by remember { mutableStateOf(0f) }
-    var preloadedGroupIds by remember(routeAccountKey) {
-        mutableStateOf(restoredSnapshot?.preloadedGroupIds ?: emptySet())
-    }
-    var hasPreloadedOnce by remember(routeAccountKey) {
-        mutableStateOf(restoredSnapshot?.hasPreloadedOnce ?: false)
-    }
-    
     // Logic State
     var courseParams by remember(routeAccountKey) {
         mutableStateOf(restoredSnapshot?.courseParams)
     }
-    var displayParams by remember(routeAccountKey) {
-        mutableStateOf(restoredSnapshot?.displayParams ?: emptyMap())
-    } // 🔧 新增：Display 页面参数
     var courseTabs by remember(routeAccountKey) {
         mutableStateOf(restoredSnapshot?.courseTabs ?: emptyList())
     }
+    val categoryNames = if (courseTabs.isNotEmpty()) {
+        courseTabs.map { it.title }.distinct()
+    } else {
+        // 老缓存没有分类名，仍可显示占位列表，不能误按课程性质拆分。
+        allCourses.map { it.catalogTabName.orEmpty() }.distinct()
+    }.takeIf { names -> names.none { it.isBlank() } }.orEmpty()
+    val activeCategory = category.value?.takeIf { it in categoryNames } ?: categoryNames.firstOrNull()
     
     // Filter State
     var showFilterPanel by remember { mutableStateOf(false) }
@@ -342,10 +324,8 @@ fun CourseListRoute() {
         searchQuery = searchQuery,
         isMultiSelectMode = isMultiSelectMode,
         selectedClassIds = selectedClassIds,
-        preloadedGroupIds = preloadedGroupIds,
-        hasPreloadedOnce = hasPreloadedOnce,
         courseParams = courseParams,
-        displayParams = displayParams,
+        session = boundSession,
         courseTabs = courseTabs,
         activeFilter = activeFilter,
         draftFilter = draftFilter,
@@ -354,7 +334,8 @@ fun CourseListRoute() {
     )
     val latestSnapshotForCache by rememberUpdatedState(snapshotForCache)
     val canCacheSnapshot by rememberUpdatedState(
-        hasInitializedRoute && !isLoading && !isFilterLoading && !isFilterOptionsLoading
+        hasFreshCatalog && failedCategories.isEmpty() && catalogError == null &&
+            !isLoading && !isFilterLoading && !isFilterOptionsLoading
     )
     DisposableEffect(routeAccountKey) {
         onDispose {
@@ -364,9 +345,8 @@ fun CourseListRoute() {
         }
     }
     
-    // 🔧 交互锁：只有不在加载中 且 displayParams 包含关键参数时才允许展开详情
     com.buct.course.ui.system.ReportPageContent(courses.isNotEmpty())
-    val isDetailsReady = isDemoMode || (!isLoading && displayParams.containsKey("bklx_id"))
+    val isDetailsReady = isDemoMode || hasFreshCatalog
 
     // Helpers
     fun exitMultiSelectMode() {
@@ -374,837 +354,221 @@ fun CourseListRoute() {
         selectedClassIds = emptySet()
     }
     
-    fun onSearch(query: String) {
-        searchQuery = query
-        courses = if (query.isEmpty()) {
-            allCourses
-        } else {
-            // 🔧 全半角括号归一化：全角"（三）"可搜到半角"(三)"
-            val queryNorm = CourseNameKit.normalizeBrackets(query)
-            allCourses.filter {
-                CourseNameKit.normalizeBrackets(it.name).contains(queryNorm, ignoreCase = true) ||
-                it.courseId?.contains(query, ignoreCase = true) == true ||
-                CourseNameKit.normalizeBrackets(it.teacher).contains(queryNorm, ignoreCase = true)
-            }
-        }
-    }
-
-    // Helper to run on Main thread
-    fun runOnUiThread(action: () -> Unit) {
-        scope.launch(Dispatchers.Main) {
-            action()
-        }
-    }
-
-    fun isCurrentAccount(accountKey: String): Boolean {
-        return UserManager.getInstance().sessionState.isCurrent(boundSession) &&
+    fun isCurrentAccount(accountKey: String): Boolean =
+        UserManager.getInstance().sessionState.isCurrent(boundSession) &&
             boundSession.accountStorageKey == accountKey
+
+    fun resetDetails() {
+        detailRevision++
+        detailErrors.clear()
+        selectedCourseForDetails = null
+        exitMultiSelectMode()
     }
 
-    fun runOnUiThreadForAccount(accountKey: String, action: () -> Unit) {
-        runOnUiThread {
-            if (isCurrentAccount(accountKey)) action()
-        }
-    }
-
-    // Load initial params
-    LaunchedEffect(boundSession) {
+    fun loadCoursesInternal(forceRefresh: Boolean, filter: CourseFilter? = null) {
+        val ticket = requests.begin("courses")
+        if (ticket.session != boundSession) return
+        catalogJob?.cancel()
+        resetDetails()
+        failedCategories = emptySet()
+        catalogError = null
+        activeFilter = filter
         isLoading = false
-        isBatchSelecting = false
         isFilterLoading = false
-        if (restoredSnapshot != null && boundSession == initialSession) return@LaunchedEffect
-        hasInitializedRoute = true
         if (isDemoMode) {
+            if (allCourses.isEmpty() || forceRefresh) allCourses = DemoData.availableCourses()
+            courses = if (filter == null) allCourses else DemoData.filterCourses(allCourses, filter)
             courseParams = mapOf("bklx_id" to "demo", "xkxnm" to "2025", "xkxqm" to "12")
-            displayParams = courseParams.orEmpty()
             filterCategories = DemoData.filterCategories()
+            hasFreshCatalog = true
             isFilterOptionsLoading = false
             filterOptionsMessage = ""
-            return@LaunchedEffect
+            if (forceRefresh) GlassToaster.show("演示课程已重置")
+            return
         }
-        val userManager = UserManager.getInstance()
-        val school = userManager.currentSchool
-        val requestAccountKey = userManager.currentAccountStorageKey
-        val ticket = requests.begin("course-params")
-        if (school != null) {
+        val school = UserManager.getInstance().currentSchool ?: return
+        val query = BuctCourseQueries(school, boundSession)
+        val filtering = filter != null
+        val accountKey = boundSession.accountStorageKey
+        hasFreshCatalog = false
+        if (!filtering) {
+            // 本地缓存只用于占位。当前会话的分类、轮次和详情参数必须从教务重新取得。
+            courseParams = null
+            courseTabs = emptyList()
             isLoading = true
             isFilterOptionsLoading = true
-            filterOptionsMessage = "正在加载筛选条件..."
-            CourseApiClient.getInstance().fetchCourseParams(school, object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (!requests.isCurrent(ticket)) return
-                    runOnUiThreadForAccount(requestAccountKey) {
-                        isFilterOptionsLoading = false
-                        filterOptionsMessage = "筛选条件加载失败，请下拉刷新重试"
-                    }
-                }
-                override fun onResponse(call: Call, response: Response) {
-                    val html = response.body?.string() ?: ""
-                    if (!requests.isCurrent(ticket)) return
-                    scope.launch(Dispatchers.IO) {
-                        val params = CourseParser.parseCourseParams(html)
-                        val tabs = parseCourseTabParamsFromIndexHtml(html, params)
-                        val parsedFromHtml = CourseParser.parseFilterOptions(html)
-                        val categories = CourseApiClient.getInstance().runWithSession(ticket.session) {
-                            loadFilterCategoriesFromRuntimeSource(school, html, parsedFromHtml)
+            filterOptionsMessage = "正在加载筛选条件…"
+            if (forceRefresh) GlassToaster.show("正在刷新课程列表…")
+        } else {
+            isFilterLoading = true
+        }
+        catalogJob = scope.launch {
+            try {
+                if (!filtering) {
+                    if (!forceRefresh && allCourses.isEmpty()) {
+                        val cached = withContext(Dispatchers.IO) {
+                            CourseCacheManager.getCachedCourses(context, accountKey).orEmpty()
                         }
                         if (!requests.isCurrent(ticket)) return@launch
-                        runOnUiThreadForAccount(requestAccountKey) {
-                            courseParams = params
-                            courseTabs = tabs
+                        allCourses = cached
+                        courses = cached
+                    }
+                    // 自动进入时工具箱已经续期。手动刷新也走同一个入口和冷却策略。
+                    if (forceRefresh) com.buct.course.utils.SessionRepair.onPageEntry(context, boundSession)
+                    if (!requests.isCurrent(ticket)) return@launch
+                    val html = query.index()
+                    val (index, tabs) = withContext(Dispatchers.Default) {
+                        val params = CourseParser.parseCourseParams(html)
+                        params to BuctCourseCatalog.tabs(html, params)
+                    }
+                    if (!requests.isCurrent(ticket)) return@launch
+                    if (tabs.isEmpty()) throw BuctCourseCatalog.DetailError("教务暂未开放选课查询，请稍后刷新")
+                    courseParams = index
+                    courseTabs = tabs
+                    category.value = category.value?.takeIf { name -> tabs.any { it.title == name } }
+                        ?: tabs.first().title.takeIf { it.isNotBlank() }
+                    launch {
+                        val categories = withContext(Dispatchers.IO) {
+                            CourseApiClient.getInstance().runWithSession(boundSession) {
+                                loadFilterCategoriesFromRuntimeSource(school, html, index)
+                            }
+                        }
+                        if (requests.isCurrent(ticket)) {
                             filterCategories = categories
                             isFilterOptionsLoading = false
                             filterOptionsMessage = if (categories.isEmpty()) "筛选条件加载失败，请下拉刷新重试" else ""
                         }
                     }
                 }
-            })
-        }
-    }
-
-    // 🔧 课程缓存机制：加载课程（支持缓存和强制刷新）
-    fun loadCoursesInternal(forceRefresh: Boolean) {
-        val ticket = requests.begin("courses")
-        if (ticket.session != boundSession) return
-        fun isCurrentRequest(): Boolean = requests.isCurrent(ticket)
-        fun isCurrentAccount(accountKey: String): Boolean =
-            isCurrentRequest() && ticket.session.accountStorageKey == accountKey
-        fun runOnUiThreadForAccount(accountKey: String, action: () -> Unit) {
-            runOnUiThread { if (isCurrentAccount(accountKey)) action() }
-        }
-        if (isDemoMode) {
-            val demoCourses = DemoData.availableCourses()
-            allCourses = demoCourses
-            courses = demoCourses
-            courseParams = mapOf("bklx_id" to "demo", "xkxnm" to "2025", "xkxqm" to "12")
-            displayParams = courseParams.orEmpty()
-            filterCategories = DemoData.filterCategories()
-            isLoading = false
-            isFilterLoading = false
-            isFilterOptionsLoading = false
-            filterOptionsMessage = ""
-            if (forceRefresh) GlassToaster.show("演示课程已重置")
-            return
-        }
-        val userManager = UserManager.getInstance()
-        val school = userManager.currentSchool ?: return
-        val requestAccountKey = userManager.currentAccountStorageKey
-        
-        // 如果不是强制刷新，先检查缓存
-        if (!forceRefresh) {
-            val cached = CourseCacheManager.getCachedCourses(context, requestAccountKey)
-            if (cached != null && cached.isNotEmpty()) {
-                val remaining = CourseCacheManager.getRemainingMinutes(context, requestAccountKey)
-                android.util.Log.d("CourseListRoute", "使用缓存: ${cached.size} 门课程，剩余 $remaining 分钟")
-                allCourses = cached
-                courses = cached
-                isLoading = false
-                GlassToaster.show("已加载缓存 (${cached.size} 门，剩余 ${remaining} 分钟)")
-                
-                // 🔧 关键修复：缓存模式下，后台获取 Display 参数
-                // 这样展开课程详情时才能使用完整参数
-                isFilterOptionsLoading = true
-                filterOptionsMessage = "正在加载筛选条件..."
-                val tmpSchool = school
-                scope.launch(Dispatchers.IO) {
-                    // Step 1: 获取 Index 页面参数
-                    CourseApiClient.getInstance().fetchCourseParams(tmpSchool, object : Callback {
-                        override fun onFailure(call: Call, e: IOException) {
-                            if (!isCurrentRequest()) return
-                            runOnUiThreadForAccount(requestAccountKey) {
-                                isFilterOptionsLoading = false
-                                filterOptionsMessage = "筛选条件加载失败，请下拉刷新重试"
-                            }
+                val index = courseParams ?: throw BuctCourseCatalog.DetailError("请先刷新课程列表")
+                var received = false
+                val order = courseTabs.sortedByDescending { it.title == category.value }
+                val failed = query.courses(index, order, filter) { page ->
+                    withContext(Dispatchers.Main) {
+                        if (requests.isCurrent(ticket)) {
+                            // 首个新页替换旧缓存；后续分页只追加，保留并发返回的详情。
+                            courses = if (received) courses + page else page
+                            received = true
+                            hasFreshCatalog = true
+                            if (!filtering) allCourses = courses
                         }
-                        override fun onResponse(call: Call, response: Response) {
-                            val html = response.body?.string() ?: ""
-                            if (!isCurrentRequest()) return
-                            val indexParams = mutableMapOf<String, String>()
-                            val pattern = """<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"[^>]*>""".toRegex()
-                            pattern.findAll(html).forEach { m -> indexParams[m.groupValues[1]] = m.groupValues[2] }
-                            val parsedTabs = parseCourseTabParamsFromIndexHtml(html, indexParams)
-                            
-                            val xkkz_id = CourseNameKit.resolveIndexXkkz(indexParams)
-                            val kklxdm = indexParams["firstKklxdm"] ?: indexParams["kklxdm"] ?: "10"
-                            val njdm_id = indexParams["njdm_id"] ?: "2024"
-                            val zyh_id = indexParams["zyh_id"] ?: ""
-                            
-                            val parsedFromHtml = CourseParser.parseFilterOptions(html)
-                            val categories = loadFilterCategoriesFromRuntimeSource(tmpSchool, html, parsedFromHtml)
-                            if (!isCurrentRequest()) return
-                            runOnUiThreadForAccount(requestAccountKey) {
-                                courseParams = indexParams
-                                courseTabs = parsedTabs
-                                filterCategories = categories
-                                isFilterOptionsLoading = false
-                                filterOptionsMessage = if (categories.isEmpty()) "筛选条件加载失败，请下拉刷新重试" else ""
-                            }
-                            
-                            if (xkkz_id.isNotEmpty()) {
-                                if (!isCurrentRequest()) return
-                                // Step 2: 获取 Display 页面参数
-                                CourseApiClient.getInstance().fetchCourseDisplayParamsWithKey(
-                                    tmpSchool, xkkz_id, kklxdm, njdm_id, zyh_id,
-                                    CourseNameKit.detectXkkzKey(indexParams),
-                                    object : Callback {
-                                        override fun onFailure(call: Call, e: IOException) {}
-                                        override fun onResponse(call: Call, response: Response) {
-                                            val displayHtml = response.body?.string() ?: ""
-                                            val newDisplayParams = mutableMapOf<String, String>()
-                                            pattern.findAll(displayHtml).forEach { m -> newDisplayParams[m.groupValues[1]] = m.groupValues[2] }
-                                            android.util.Log.d("CourseListRoute", "✅ 后台获取 Display 参数: bklx_id=${newDisplayParams["bklx_id"]}, jg_id=${newDisplayParams["jg_id"]}")
-                                            runOnUiThreadForAccount(requestAccountKey) {displayParams = newDisplayParams }
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    })
+                    }
                 }
-                return
-            }
-        }
-        
-        isLoading = true
-        isFilterOptionsLoading = true
-        filterOptionsMessage = "正在加载筛选条件..."
-        courses = emptyList()
-        displayParams = emptyMap() // 🔧 刷新时清除旧参数，防止交互锁误判
-        if (forceRefresh) {
-            GlassToaster.show("正在刷新课程列表…")
-        }
-
-        CourseApiClient.getInstance().fetchCourseParams(school, object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (!isCurrentRequest()) return
-                runOnUiThreadForAccount(requestAccountKey) {
-                    isLoading = false
+                if (!requests.isCurrent(ticket)) return@launch
+                failedCategories = failed
+                if (failed.isNotEmpty() && !received) {
+                    throw BuctCourseCatalog.DetailError("课程查询未完成，请刷新重试")
+                }
+                if (!received) courses = emptyList()
+                hasFreshCatalog = true
+                if (!filtering) {
+                    allCourses = courses
+                    val complete = allCourses
+                    if (failed.isEmpty()) withContext(Dispatchers.IO) {
+                        if (requests.isCurrent(ticket)) CourseCacheManager.saveCourses(context, complete, accountKey)
+                    }
+                }
+                if (!requests.isCurrent(ticket)) return@launch
+                when {
+                    failed.isNotEmpty() -> GlassToaster.show("部分分类加载失败，请刷新重试")
+                    filtering -> GlassToaster.show("筛选完成，各分类共 ${courses.size} 个教学班")
+                    forceRefresh -> GlassToaster.show("刷新完成，各分类共 ${courses.size} 个教学班")
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                if (!requests.isCurrent(ticket)) return@launch
+                if (filtering) {
+                    resetDetails()
+                    activeFilter = null
+                    courses = allCourses
+                    hasFreshCatalog = courseParams != null && e !is SessionExpiredException
+                } else if (isFilterOptionsLoading) {
                     isFilterOptionsLoading = false
                     filterOptionsMessage = "筛选条件加载失败，请下拉刷新重试"
-                    GlassToaster.show("获取选课参数失败：${e.message}")
+                }
+                if (e is SessionExpiredException) {
+                    hasFreshCatalog = false
+                    resetDetails()
+                }
+                val message = catalogMessage(e, "课程列表查询失败，请下拉刷新重试")
+                catalogError = message
+                GlassToaster.show(message)
+            } finally {
+                if (requests.isCurrent(ticket)) {
+                    isLoading = false
+                    isFilterLoading = false
                 }
             }
-
-            override fun onResponse(call: Call, response: Response) {
-                val html = response.body?.string() ?: ""
-                if (!isCurrentRequest()) return
-                scope.launch(Dispatchers.IO) {
-                    if (!isCurrentRequest()) return@launch
-                    val categories = CourseApiClient.getInstance().runWithSession(ticket.session) {
-                        loadFilterCategoriesFromRuntimeSource(school, html)
-                    }
-                    runOnUiThreadForAccount(requestAccountKey) {
-                        filterCategories = categories
-                        isFilterOptionsLoading = false
-                        filterOptionsMessage = if (categories.isEmpty()) "筛选条件加载失败，请下拉刷新重试" else ""
-                    }
-                    val helper = CourseListLogicHelper(context, school, 
-                        requestSession = ticket.session,
-                        isCurrentRequest = ::isCurrentRequest,
-                        onSuccess = onSuccess@ { newCourses ->
-                            if (!isCurrentRequest()) return@onSuccess
-                            // 保存到缓存
-                            CourseCacheManager.saveCourses(context, newCourses, requestAccountKey)
-                            runOnUiThreadForAccount(requestAccountKey) {
-                                allCourses = newCourses
-                                courses = newCourses
-                                isLoading = false
-                                if (forceRefresh) {
-                                    GlassToaster.show("刷新完成：${newCourses.size} 门课程")
-                                }
-                            }
-                        },
-                        onError = { msg ->
-                            if (isCurrentRequest()) runOnUiThreadForAccount(requestAccountKey) {
-                                isLoading = false
-                                GlassToaster.show(msg)
-                            }
-                        },
-                        // 🔧 渐进式加载：每个分类完成后立即更新UI
-                        onProgress = { currentCourses, completedTabs, totalTabs ->
-                            if (isCurrentRequest()) runOnUiThreadForAccount(requestAccountKey) {
-                                allCourses = currentCourses
-                                courses = currentCourses
-                                android.util.Log.d("CourseListRoute", "📊 渐进加载: $completedTabs/$totalTabs 分类完成，已获取 ${currentCourses.size} 门课程")
-                            }
-                        },
-                        // 🔧 新增：接收 displayParams 更新状态
-                        onDisplayParams = { params ->
-                            if (isCurrentRequest()) runOnUiThreadForAccount(requestAccountKey) {
-                                displayParams = params
-                                android.util.Log.d("CourseListRoute", "✅ 更新 displayParams: ${params.size} 个参数, bklx_id=${params["bklx_id"]}")
-                            }
-                        },
-                        onTabParams = { tabs ->
-                            if (isCurrentRequest()) runOnUiThreadForAccount(requestAccountKey) {
-                                courseTabs = tabs
-                                android.util.Log.d("CourseListRoute", "✅ 更新选课分类入口: ${tabs.size} 个")
-                            }
-                        }
-                    )
-                    helper.parseIndexParamsAndFetch(html)
-                }
-            }
-        })
-    }
-    
-    // 给 UI 使用的加载函数（强制刷新）
-    val loadCourses = remember(boundSession) {
-        fun() {
-            hasPreloadedOnce = false // 🔧 强制刷新时重置，允许重新预加载
-            activeFilter = null // 清除筛选
-            showFilterPanel = false
-            loadCoursesInternal(forceRefresh = true)
         }
     }
 
-    // 筛选应用回调
-    val onFilterApply: (com.buct.course.model.CourseFilter) -> Unit = { filter ->
-        activeFilter = filter
+    val loadCourses = {
         showFilterPanel = false
-        if (filter.isEmpty()) {
-            courses = allCourses
-            activeFilter = null
-        } else if (isDemoMode) {
-            courses = DemoData.filterCourses(allCourses, filter)
-            isFilterLoading = false
-            GlassToaster.show("筛选完成：${courses.size} 门课程")
-        } else {
-            isFilterLoading = true
-            val userManager = UserManager.getInstance()
-            val school = userManager.currentSchool
-            val requestAccountKey = userManager.currentAccountStorageKey
-            if (school == null) {
-                isFilterLoading = false
-                activeFilter = null
-                GlassToaster.show("未找到当前学校配置")
-            } else {
-                val baseIndexParams = mutableMapOf<String, String>()
-                courseParams?.let { baseIndexParams.putAll(it) }
-                val tabs = courseTabs.ifEmpty {
-                    parseCourseTabParamsFromIndexHtml("", baseIndexParams)
-                }
-                val filterParams = filter.toPostParams()
-
-                scope.launch(Dispatchers.IO) {
-                    val filteredCourses = mutableListOf<Course>()
-                    var lastError: String? = null
-
-                    for (tab in tabs) {
-                        if (!isCurrentAccount(requestAccountKey)) return@launch
-                        val xkkzKey = CourseNameKit.detectXkkzKey(baseIndexParams)
-                        val displayHtml = CourseApiClient.getInstance().fetchCourseDisplayParamsSyncWithKey(
-                            school,
-                            tab.xkkzId,
-                            tab.kklxdm,
-                            tab.njdmId,
-                            tab.zyhId,
-                            xkkzKey
-                        )
-                        val tabDisplayParams = parseInputParamsFromHtml(displayHtml ?: "")
-                        if (displayHtml == null) {
-                            lastError = "Display 参数请求失败"
-                        }
-
-                        val mergedParams = mutableMapOf<String, String>()
-                        mergedParams.putAll(baseIndexParams)
-                        mergedParams.putAll(displayParams)
-                        mergedParams.putAll(tabDisplayParams)
-                        mergedParams[xkkzKey] = tab.xkkzId
-                        mergedParams["kklxdm"] = tab.kklxdm
-                        mergedParams["njdm_id"] = tab.njdmId
-                        mergedParams["zyh_id"] = tab.zyhId
-
-                        fun getParam(baseName: String): String {
-                            mergedParams[baseName]?.takeIf { it.isNotEmpty() }?.let { return it }
-                            for (i in 1..5) {
-                                mergedParams["${baseName}_$i"]?.takeIf { it.isNotEmpty() }?.let { return it }
-                            }
-                            return ""
-                        }
-
-                        val kklxdm = tab.kklxdm
-                        val defaultValues = mapOf(
-                            "jg_id" to "05",
-                            "gnjkxdnj" to "0",
-                            "bjgkczxbbjwcx" to if (kklxdm == "05") "1" else "0",
-                            "sfkknj" to "0",
-                            "sfkkzy" to "0",
-                            "kzybkxy" to "0",
-                            "sfznkx" to "0",
-                            "zdkxms" to "0",
-                            "sfkxq" to "0",
-                            "sfkcfx" to if (kklxdm == "05") "1" else "0",
-                            "kkbk" to "0",
-                            "kkbkdj" to "0",
-                            "bklbkcj" to "0",
-                            "sfkgbcx" to if (kklxdm == "05") "1" else "0",
-                            "sfrxtgkcxd" to if (kklxdm == "05") "1" else "0",
-                            "tykczgxdcs" to if (kklxdm == "05") "8" else "0"
-                        )
-
-                        var kspage = 1
-                        var jspage = 10
-                        var pageGuard = 0
-                        do {
-                            val formData = mutableMapOf<String, String>()
-                            val rwlx = mergedParams["rwlx"] ?: "1"
-                            val xklc = mergedParams["xklc"] ?: "2"
-
-                            formData["rwlx"] = rwlx
-                            formData["xklc"] = xklc
-                            formData["xkly"] = mergedParams["xkly"] ?: "0"
-                            formData["bklx_id"] = mergedParams["bklx_id"] ?: "0"
-                            formData["sfkkjyxdxnxq"] = mergedParams["sfkkjyxdxnxq"] ?: "0"
-                            formData["kzkcgs"] = mergedParams["kzkcgs"] ?: "0"
-
-                            val dynamicFields = listOf(
-                                "xqh_id", "jg_id", "njdm_id_1", "zyh_id_1", "gnjkxdnj", "zyh_id",
-                                "zyfx_id", "njdm_id", "bh_id", "bjgkczxbbjwcx", "xbm", "xslbdm", "mzm", "xz",
-                                "ccdm", "xsbj", "sfkknj", "sfkkzy", "kzybkxy", "sfznkx", "zdkxms",
-                                "sfkxq", "sfkcfx", "kkbk", "kkbkdj", "bklbkcj", "sfkgbcx",
-                                "sfrxtgkcxd", "tykczgxdcs", "xkxnm", "xkxqm", "xkxskcgskg"
-                            )
-                            for (field in dynamicFields) {
-                                formData[field] = getParam(field).ifEmpty { defaultValues[field] ?: "" }
-                            }
-
-                            formData["kklxdm"] = tab.kklxdm
-                            formData[xkkzKey] = tab.xkkzId
-                            // 🔧 正方 V9：教务端校验 xkkz_xh，需与主键同时携带
-                            formData["xkkz_xh"] = mergedParams["xkkz_xh"]?.takeIf { it.isNotBlank() }
-                                ?: mergedParams["firstXkkzXh"] ?: ""
-                            formData["kspage"] = kspage.toString()
-                            formData["jspage"] = jspage.toString()
-                            formData["bbhzxjxb"] = "0"
-                            formData["rlkz"] = "0"
-                            formData["xkzgbj"] = "0"
-                            formData["jxbzb"] = ""
-
-                            val baseParams = formData.entries.joinToString("&") { "${it.key}=${it.value}" }
-                            val postBody = if (filterParams.isEmpty()) baseParams else "$filterParams&$baseParams"
-                            val json = CourseApiClient.getInstance().fetchAvailableCoursesSync(school, postBody)
-                            if (json == null) {
-                                lastError = "课程筛选请求失败"
-                                break
-                            }
-                            if (json.trimStart().startsWith("<")) {
-                                lastError = "课程筛选返回了页面而不是 JSON"
-                                android.util.Log.e("CourseListRoute", "❌ 筛选返回 HTML: ${json.take(300)}")
-                                break
-                            }
-
-                            val requestParams = mergedParams.toMutableMap().apply { putAll(formData) }
-                            val parsed = CourseParser.parseCourseListFromJson(json, requestParams, tabDisplayParams)
-                            parsed.forEach { course ->
-                                course.kklxdm = tab.kklxdm
-                                course._xkkz_id = tab.xkkzId
-                            }
-                            filteredCourses.addAll(parsed)
-
-                            if (parsed.isEmpty()) break
-                            val fetchedCount = parsed.size
-                            kspage = jspage + 1
-                            jspage = kspage + fetchedCount - 1
-                            pageGuard++
-                        } while (pageGuard < 20)
-                    }
-
-                    val uniqueCourses = filteredCourses.distinctBy { "${it.courseId}_${it.classId}_${it.doJxbId}" }
-                    runOnUiThreadForAccount(requestAccountKey) {
-                        isFilterLoading = false
-                        courses = uniqueCourses
-                        val message = if (uniqueCourses.isNotEmpty()) {
-                            "筛选完成: ${uniqueCourses.size} 门课程"
-                        } else {
-                            lastError ?: "筛选完成: 0 门课程"
-                        }
-                        GlassToaster.show(message)
-                    }
-                }
-            }
-        }
+        loadCoursesInternal(forceRefresh = true)
     }
-
-    // 筛选清除回调
     val onFilterClear: () -> Unit = {
+        if (isFilterLoading) {
+            requests.cancel("courses")
+            catalogJob?.cancel()
+            isFilterLoading = false
+        }
+        resetDetails()
         activeFilter = null
-        draftFilter = com.buct.course.model.CourseFilter()
+        if (courseParams != null && !isFilterLoading && !isLoading && catalogError == null) {
+            hasFreshCatalog = true
+        }
+        draftFilter = CourseFilter()
         courses = allCourses
     }
+    val onFilterApply: (CourseFilter) -> Unit = { filter ->
+        showFilterPanel = false
+        when {
+            filter.isEmpty() -> onFilterClear()
+            isLoading || isFilterOptionsLoading -> GlassToaster.show("课程列表正在加载，请稍后再试")
+            !hasFreshCatalog -> GlassToaster.show("请先刷新课程列表")
+            else -> loadCoursesInternal(forceRefresh = false, filter = filter)
+        }
+    }
 
-
-    // Initial load (使用缓存)
     LaunchedEffect(boundSession) {
-        if (restoredSnapshot != null && boundSession == initialSession) return@LaunchedEffect
-        hasInitializedRoute = true
-        loadCoursesInternal(forceRefresh = false)
+        if (restoredSnapshot == null) loadCoursesInternal(forceRefresh = false)
     }
 
-    val busy = if (showSelectedCourses) selectedLoading else isLoading
+    val busy = if (showSelectedCourses) selectedLoading else isLoading || isFilterLoading
+    val visibleCourses = BuctCourseCatalog.visibleCourses(courses, activeCategory, searchQuery)
 
-    // 从"已选"切回"可选"时，仅从缓存重载（退课状态由退课回调同步）
-    LaunchedEffect(showSelectedCourses) {
-        if (skipFirstSelectedCoursesReload) {
-            skipFirstSelectedCoursesReload = false
-            return@LaunchedEffect
+    fun fetchDetailsForClasses(classes: List<Course>, onComplete: (Boolean) -> Unit) {
+        if (isDemoMode) return onComplete(classes.isNotEmpty())
+        val school = UserManager.getInstance().currentSchool
+        val first = classes.firstOrNull() ?: return onComplete(false)
+        val group = first.catalogGroupKey()
+        val index = courseParams
+        val tab = courseTabs.firstOrNull { it.matches(first) }
+        if (school == null || tab == null || index == null || !hasFreshCatalog) {
+            detailErrors[group] = "课程分类已变更，请下拉刷新再试"
+            return onComplete(false)
         }
-        if (!showSelectedCourses && allCourses.isNotEmpty()) {
-            loadCoursesInternal(forceRefresh = false)
-        }
-    }
-    
-    // Filter logic
-    val onSearch: (String) -> Unit = { query ->
-        searchQuery = query
-        if (query.isEmpty()) {
-            courses = allCourses
-        } else {
-            // 🔧 全半角括号归一化：全角"（三）"可搜到半角"(三)"
-            val lowerQuery = CourseNameKit.normalizeBrackets(query).lowercase()
-            courses = allCourses.filter { course ->
-                (CourseNameKit.normalizeBrackets(course.name).lowercase().contains(lowerQuery)) ||
-                        (CourseNameKit.normalizeBrackets(course.teacher).lowercase().contains(lowerQuery))
-            }
-        }
-    }
-    
-    // 构建详情请求体（40参数）- 定义在 remember 之前
-    // 🔧 修复：合并 courseParams 和 displayParams，确保 bklx_id 等参数正确
-    fun buildDetailsRequestBody(course: Course): String {
-        val formData = mutableMapOf<String, String>()
-        
-        // 🔧 关键修复：合并 Index 和 Display 参数
-        val mergedParams = mutableMapOf<String, String>()
-        courseParams?.let { mergedParams.putAll(it) }
-        mergedParams.putAll(displayParams)
-        
-        // 从 course 对象或 mergedParams 获取参数
-        val kklxdm = course.kklxdm.ifEmpty { mergedParams["kklxdm"] ?: "09" }
-        val xkkzKey = CourseNameKit.detectXkkzKey(mergedParams)
-        val xkkz_id = course._xkkz_id.ifEmpty { CourseNameKit.resolveIndexXkkz(mergedParams) }
-        val njdm_id = course.njdm_id.ifEmpty { mergedParams["njdm_id"] ?: "" }
-        val zyh_id = course.zyh_id.ifEmpty { mergedParams["zyh_id"] ?: "" }
-        val rwlx = course._rwlx.ifEmpty { mergedParams["rwlx"] ?: "1" }
-        val xklc = course._xklc.ifEmpty { mergedParams["xklc"] ?: "2" }
-        
-        formData["rwlx"] = rwlx
-        formData["xkly"] = mergedParams["xkly"] ?: "0"
-        formData["bklx_id"] = mergedParams["bklx_id"] ?: "0"
-        formData["sfkkjyxdxnxq"] = mergedParams["sfkkjyxdxnxq"] ?: "0"
-        formData["kzkcgs"] = mergedParams["kzkcgs"] ?: "0"  // 🔧 新增
-        formData["txbsfrl"] = mergedParams["txbsfrl"] ?: "0"  // 🔧 新增
-        formData["xqh_id"] = mergedParams["xqh_id"] ?: "1"
-        formData["jg_id"] = mergedParams["jg_id"] ?: ""
-        formData["zyh_id"] = zyh_id
-        formData["zyfx_id"] = mergedParams["zyfx_id"] ?: "wfx"
-        formData["njdm_id"] = njdm_id
-        formData["bh_id"] = mergedParams["bh_id"] ?: ""
-        formData["xbm"] = mergedParams["xbm"] ?: "2"
-        formData["xslbdm"] = mergedParams["xslbdm"] ?: "wlb"
-        formData["mzm"] = mergedParams["mzm"] ?: "w"
-        formData["xz"] = mergedParams["xz"] ?: "4"
-        formData["ccdm"] = mergedParams["ccdm"] ?: "3"
-        formData["xsbj"] = mergedParams["xsbj"] ?: "0"
-        formData["sfkknj"] = mergedParams["sfkknj"] ?: "0"
-        formData["gnjkxdnj"] = mergedParams["gnjkxdnj"] ?: "0"  // 🔧 新增
-        formData["sfkkzy"] = mergedParams["sfkkzy"] ?: "0"
-        formData["kzybkxy"] = mergedParams["kzybkxy"] ?: "0"
-        formData["sfznkx"] = mergedParams["sfznkx"] ?: "0"
-        formData["zdkxms"] = mergedParams["zdkxms"] ?: "0"
-        formData["sfkxq"] = mergedParams["sfkxq"] ?: "0"
-        formData["sfkcfx"] = mergedParams["sfkcfx"] ?: "0"
-        formData["bbhzxjxb"] = mergedParams["bbhzxjxb"] ?: "0"  // 🔧 新增
-        formData["kkbk"] = mergedParams["kkbk"] ?: "0"
-        formData["kkbkdj"] = mergedParams["kkbkdj"] ?: "0"
-        formData["bklbkcj"] = mergedParams["bklbkcj"] ?: "0"  // 🔧 新增
-        formData["xkxnm"] = mergedParams["xkxnm"] ?: "2025"
-        formData["xkxqm"] = mergedParams["xkxqm"] ?: "12"
-        formData["xkxskcgskg"] = mergedParams["xkxskcgskg"] ?: "0"
-        formData["rlkz"] = mergedParams["rlkz"] ?: "0"
-        formData["cdrlkz"] = mergedParams["cdrlkz"] ?: "0"
-        formData["rlzlkz"] = mergedParams["rlzlkz"] ?: "1"
-        formData["kklxdm"] = kklxdm
-        formData["kch_id"] = course.courseId ?: ""
-        formData["jxbzcxskg"] = mergedParams["jxbzcxskg"] ?: "0"
-        formData["xklc"] = xklc
-        formData[xkkzKey] = xkkz_id
-        formData["cxbj"] = mergedParams["cxbj"] ?: "0"
-        formData["fxbj"] = mergedParams["fxbj"] ?: "0"
-        
-        return formData.entries.joinToString("&") { "${it.key}=${it.value}" }
-    }
-    
-    // 解析详情响应并更新 Course 对象 - 定义在 remember 之前
-    fun parseDetailsResponseAndUpdate(course: Course, json: String) {
-        try {
-            val array = JSONArray(json)
-            if (array.length() > 0) {
-                // 遍历找到匹配的教学班
-                for (i in 0 until array.length()) {
-                    val item = array.getJSONObject(i)
-                    val jxbId = item.optString("jxb_id", "")
-                    
-                    // 找到匹配的教学班
-                    if (jxbId == course.classId || course.classId.isNullOrEmpty()) {
-                        // 更新时间地点信息
-                        course.time = item.optString("sksj", "").replace("<br>", ", ").replace("<br/>", ", ")
-                        course.location = item.optString("jxdd", "").replace("<br>", ", ").replace("<br/>", ", ")
-                        course.teacher = item.optString("jsxm", course.teacher)
-                        
-                        // 更新容量
-                        val capacity = item.optInt("jxbrl", course.capacity)
-                        val selected = item.optInt("yxzrs", course.selected)
-                        course.capacity = capacity
-                        course.selected = selected
-                        
-                        // 更新 do_jxb_id (用于选课)
-                        val doJxbId = item.optString("do_jxb_id", "")
-                        if (doJxbId.isNotEmpty()) {
-                            course.doJxbId = doJxbId
-                        }
-                        
-                        android.util.Log.d("CourseListRoute", "更新课程详情: ${course.name}, 时间=${course.time}, 地点=${course.location}")
-                        break
-                    }
+        val revision = detailRevision
+        detailErrors.remove(group)
+        val allClasses = courses.filter { it.catalogGroupKey() == group }
+        scope.launch {
+            var success = false
+            try {
+                val updated = BuctCourseQueries(school, boundSession).details(index, tab, allClasses)
+                if (revision != detailRevision || !isCurrentAccount(routeAccountKey)) return@launch
+                // Course.equals 不比较教室、容量等字段。按教学班唯一标识更新列表后再展开。
+                val byId = updated.associateBy { it.getUuid() }
+                fun merge(rows: List<Course>) = rows.map { byId[it.getUuid()] ?: it }
+                courses = merge(courses)
+                if (activeFilter == null) allCourses = courses
+                success = true
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                if (revision == detailRevision && isCurrentAccount(routeAccountKey)) {
+                    detailErrors[group] = catalogMessage(e, "教学班详情查询失败，请点课程重试")
                 }
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("CourseListRoute", "解析详情失败: ${e.message}")
-        }
-    }
-    
-    // 从JSON更新课程信息 - 必须在 fetchDetailsForClasses 之前定义
-    fun updateCourseFromJson(course: Course, item: JSONObject) {
-        // 🔧 调试：打印完整的 JSON 对象
-        android.util.Log.d("CourseListRoute", "JSON内容: $item")
-        
-        course.time = item.optString("sksj", "").replace("<br>", ", ").replace("<br/>", ", ")
-        course.location = item.optString("jxdd", "").replace("<br>", ", ").replace("<br/>", ", ")
-        
-        // 🔧 提取教学班名称 (jxbmc)，如 "足球周三34"
-        val jxbmc = item.optString("jxbmc", "")
-        if (jxbmc.isNotEmpty()) {
-            course.jxbmc = jxbmc
-        }
-        
-        // 解析教师信息 (格式: "C11691/王波/无;J02024/董婷/副教授")
-        val jsxx = item.optString("jsxx", "")
-        if (jsxx.isNotEmpty()) {
-            val teachers = jsxx.split(";").mapNotNull { part ->
-                val segments = part.split("/")
-                if (segments.size >= 2) segments[1] else null
-            }
-            course.teacher = teachers.joinToString(", ")
-        }
-        
-        course.capacity = item.optInt("jxbrl", course.capacity)
-        course.selected = item.optInt("yxzrs", course.selected)
-        
-        // 🔧 关键修复：同时更新 classId 和 doJxbId
-        // classId 用于匹配，doJxbId 用于提交选课请求
-        val jxbId = item.optString("jxb_id", "")
-        val doJxbId = item.optString("do_jxb_id", "")
-        
-        if (jxbId.isNotEmpty()) {
-            course.classId = jxbId
-        }
-        if (doJxbId.isNotEmpty()) {
-            course.doJxbId = doJxbId
-        }
-        
-        android.util.Log.d("CourseListRoute", "✅ 更新: ${course.name}, jxbmc=${course.jxbmc}, 教师=${course.teacher}")
-    }
-    
-    // 🔧 后台并行预加载所有课程详情
-    suspend fun preloadAllCourseDetails(school: SchoolConfig, courseList: List<Course>) {
-        val requestAccountKey = UserManager.getInstance().currentAccountStorageKey
-        // 按课程ID分组
-        val grouped = courseList.groupBy { it.courseId ?: "" }.filter { it.key.isNotEmpty() }
-        val totalGroups = grouped.size
-        if (totalGroups == 0 || !isCurrentAccount(requestAccountKey)) return
-        
-        withContext(Dispatchers.Main) {
-            if (!isCurrentAccount(requestAccountKey)) return@withContext
-            isPreloading = true
-            preloadProgress = 0f
-            preloadedGroupIds = emptySet()
-        }
-        if (!isCurrentAccount(requestAccountKey)) return
-        
-        android.util.Log.d("CourseListRoute", "🚀 开始并行预加载 $totalGroups 个课程组")
-        
-        // 使用信号量限制并发数（避免请求过多被服务器拒绝）
-        val semaphore = Semaphore(5) // 最多5个并发请求（提升加载速度）
-        var completedCount = 0
-        
-        // 并行获取所有课程组的详情
-        val jobs = grouped.map { (courseId, classes) ->
-            scope.launch(Dispatchers.IO) {
-                semaphore.acquire()
-                try {
-                    if (!isCurrentAccount(requestAccountKey)) return@launch
-                    val firstCourse = classes.firstOrNull() ?: return@launch
-                    val postBody = buildDetailsRequestBody(firstCourse)
-                    
-                    val response = CourseApiClient.getInstance().fetchCourseSelectionDetailsSync(school, postBody)
-                    if (!isCurrentAccount(requestAccountKey)) return@launch
-                    if (response != null) {
-                        try {
-                            val array = JSONArray(response)
-                            
-                            // 更新课程详情
-                            if (array.length() == classes.size) {
-                                classes.forEachIndexed { index, course ->
-                                    val item = array.getJSONObject(index)
-                                    updateCourseFromJson(course, item)
-                                }
-                            } else {
-                                // 按ID匹配
-                                classes.forEach { course ->
-                                    for (i in 0 until array.length()) {
-                                        val item = array.getJSONObject(i)
-                                        val jxbId = item.optString("jxb_id", "")
-                                        val doJxbId = item.optString("do_jxb_id", "")
-                                        if (jxbId == course.classId || doJxbId == course.classId) {
-                                            updateCourseFromJson(course, item)
-                                            break
-                                        }
-                                    }
-                                }
-                            }
-                            
-                            android.util.Log.d("CourseListRoute", "✅ 预加载完成: ${firstCourse.name} (${classes.size}个班)")
-                        } catch (e: Exception) {
-                            android.util.Log.e("CourseListRoute", "解析预加载响应失败: ${e.message}")
-                        }
-                    }
-                } finally {
-                    semaphore.release()
-                    
-                    // 更新进度
-                    synchronized(this) {
-                        completedCount++
-                        val progress = completedCount.toFloat() / totalGroups
-                        
-                        scope.launch(Dispatchers.Main) updateProgress@ {
-                            if (!isCurrentAccount(requestAccountKey)) return@updateProgress
-                            preloadProgress = progress
-                            preloadedGroupIds = preloadedGroupIds + courseId
-                            
-                            // 触发UI刷新（通过创建新列表引用）
-                            if (completedCount % 3 == 0 || completedCount == totalGroups) {
-                                courses = allCourses.toList()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        
-        // 等待所有任务完成
-        jobs.forEach { it.join() }
-        
-        withContext(Dispatchers.Main) {
-            if (!isCurrentAccount(requestAccountKey)) return@withContext
-            isPreloading = false
-            preloadProgress = 1f
-            hasPreloadedOnce = true // 🔧 标记已完成预加载
-            // 最终刷新并保存缓存
-            courses = allCourses.toList()
-            CourseCacheManager.saveCourses(context, allCourses, requestAccountKey)
-            android.util.Log.d("CourseListRoute", "🎉 并行预加载全部完成！共 $totalGroups 个课程组")
-        }
-    }
-    
-    // 🔧 课程详情改为点击展开时加载（不再后台预加载）
-    // 原预加载 LaunchedEffect 已移除
-    
-    // 🔧 获取课程详情（展开时调用，40参数请求）
-    // 回调参数：Boolean 表示是否成功获取详情
-    val fetchDetailsForClasses: (List<Course>, (Boolean) -> Unit) -> Unit = { classesList, onComplete ->
-        val userManager = UserManager.getInstance()
-        val school = userManager.currentSchool
-        val requestAccountKey = userManager.currentAccountStorageKey
-        if (isDemoMode) {
-            onComplete(classesList.isNotEmpty())
-        } else if (school == null) {
-            GlassToaster.show("未登录，无法获取详情")
-            onComplete(false)
-        } else {
-            scope.launch(Dispatchers.IO) {
-                if (!isCurrentAccount(requestAccountKey)) return@launch
-                var success = false
-                try {
-                    // 只需要请求一次（所有教学班属于同一个课程）
-                    val firstCourse = classesList.firstOrNull()
-                    if (firstCourse != null) {
-                        val postBody = buildDetailsRequestBody(firstCourse)
-                        android.util.Log.d("CourseListRoute", "请求详情, kch_id=${firstCourse.courseId}, 共${classesList.size}个教学班")
-                        
-                        val response = CourseApiClient.getInstance().fetchCourseSelectionDetailsSync(school, postBody)
-                        if (!isCurrentAccount(requestAccountKey)) return@launch
-                        if (response != null && response.isNotEmpty()) {
-                            android.util.Log.d("CourseListRoute", "详情响应长度: ${response.length}")
-                            
-                            // 解析响应并更新所有教学班
-                            try {
-                                val array = JSONArray(response)
-                                android.util.Log.d("CourseListRoute", "响应包含 ${array.length()} 个教学班, 需更新 ${classesList.size} 个")
-                                
-                                // 如果数量匹配，按索引直接对应
-                                if (array.length() == classesList.size) {
-                                    android.util.Log.d("CourseListRoute", "✅ 数量匹配，使用索引对应")
-                                    classesList.forEachIndexed { index, course ->
-                                        val item = array.getJSONObject(index)
-                                        updateCourseFromJson(course, item)
-                                    }
-                                } else {
-                                    // 数量不匹配，尝试按 ID 匹配
-                                    android.util.Log.d("CourseListRoute", "⚠️ 数量不匹配，尝试ID匹配")
-                                    classesList.forEach { course ->
-                                        val targetDoJxbId = course.doJxbId ?: ""
-                                        val targetClassId = course.classId ?: ""
-                                        
-                                        for (i in 0 until array.length()) {
-                                            val item = array.getJSONObject(i)
-                                            val responseDoJxbId = item.optString("do_jxb_id", "")
-                                            val responseJxbId = item.optString("jxb_id", "")
-                                            
-                                            // 尝试多种匹配方式
-                                            if ((targetDoJxbId.isNotEmpty() && responseDoJxbId == targetDoJxbId) ||
-                                                (targetClassId.isNotEmpty() && responseJxbId == targetClassId) ||
-                                                (targetClassId.isNotEmpty() && responseDoJxbId == targetClassId)) {
-                                                updateCourseFromJson(course, item)
-                                                break
-                                            }
-                                        }
-                                    }
-                                }
-                                success = array.length() > 0 // 只有有数据才算成功
-                            } catch (e: Exception) {
-                                android.util.Log.e("CourseListRoute", "解析JSON失败: ${e.message}")
-                            }
-                        } else {
-                            android.util.Log.e("CourseListRoute", "响应为空，无法获取详情")
-                        }
-                    }
-                    
-                    withContext(Dispatchers.Main) {
-                        if (!isCurrentAccount(requestAccountKey)) return@withContext
-                        if (!success) {
-                            GlassToaster.show("获取课程详情失败，请重新点击展开")
-                        }
-                        onComplete(success)
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.e("CourseListRoute", "获取详情失败: ${e.message}")
-                    withContext(Dispatchers.Main) {
-                        if (!isCurrentAccount(requestAccountKey)) return@withContext
-                        GlassToaster.show("网络错误：${e.message}")
-                        onComplete(false)
-                    }
-                }
+            } finally {
+                onComplete(success)
             }
         }
     }
@@ -1377,14 +741,14 @@ fun CourseListRoute() {
                             ) {
                                 IconButton(onClick = { 
                                     isSearchActive = false
-                                    onSearch("")
+                                    searchQuery = ""
                                 }) { 
                                     Icon(Icons.Default.Close, contentDescription = "取消搜索", tint = MaterialTheme.colorScheme.onSurface)
                                 }
                                 com.buct.course.ui.system.GlassTextField(
                                     value = searchQuery,
-                                    onValueChange = { onSearch(it) },
-                                    placeholder = "搜索课程名、教师或ID",
+                                    onValueChange = { searchQuery = it },
+                                    placeholder = "搜本类课程名、教师或编号",
                                     leadingIcon = Icons.Default.Search,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -1402,11 +766,11 @@ fun CourseListRoute() {
                                 },
                                 actions = {
                                     TextButton(onClick = {
-                                        val selectable = courses.filter { !it.isSelected }
+                                        val selectable = visibleCourses.filter { !it.isSelected && it.viewOnlyReason() == null }
                                         if (selectedClassIds.size == selectable.size) {
                                             selectedClassIds = emptySet()
                                         } else {
-                                            selectedClassIds = selectable.mapNotNull { it.classId }.toSet()
+                                            selectedClassIds = selectable.map { it.catalogSelectionKey() }.toSet()
                                         }
                                     }) {
                                         Text("全选", color = NeuPrimary, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
@@ -1528,31 +892,31 @@ fun CourseListRoute() {
                     SelectedCoursesRoute(selectedRevision) { selectedLoading = it }
                 } else {
                     CourseListScreen(
-                        courses = courses,
-                        isDetailsReady = isDetailsReady,
-                        isLoading = isLoading,
-                        onRefresh = { loadCourses() },
-                        onSearch = { onSearch(it) },
-                        onCourseSelect = { course ->
-                            if (course.isSelected) {
-                                GlassToaster.show("课程已选：${course.name}")
-                            } else if (isDemoMode) {
-                                selectedCourseForDetails = course
-                            } else {
-                                scope.launch { performSelection(course) }
+                        courses = visibleCourses,
+                        categoryNames = categoryNames,
+                        selectedCategory = activeCategory,
+                        onCategorySelected = { name ->
+                            if (name != activeCategory) {
+                                exitMultiSelectMode()
+                                selectedCourseForDetails = null
+                                showFilterPanel = false
+                                category.value = name
                             }
                         },
-                        onAutoGrab = { course ->
-                            scope.launch { performSelection(course) }
-                        },
-                        onFetchDetails = { classes, onComplete ->
-                           fetchDetailsForClasses(classes, onComplete)
-                        },
+                        hasSearchQuery = searchQuery.isNotBlank(),
+                        catalogMessage = catalogError ?: if (activeCategory.orEmpty() in failedCategories)
+                            "当前分类加载不完整，请下拉刷新" else null,
+                        detailsGeneration = detailRevision,
+                        isDetailsReady = isDetailsReady,
+                        detailErrors = detailErrors,
+                        isLoading = isLoading || isFilterLoading,
+                        onRefresh = { loadCourses() },
+                        onSearch = { searchQuery = it },
+                        onCourseSelect = { selectedCourseForDetails = it },
+                        onAutoGrab = { selectedCourseForDetails = it },
+                        onFetchDetails = ::fetchDetailsForClasses,
                         onBatchSelect = { /* 处理在 Route 层的 FAB 中 */ },
                         isBatchSelecting = isBatchSelecting,
-                        isPreloading = isPreloading,
-                        preloadProgress = preloadProgress,
-                        preloadedGroupIds = preloadedGroupIds,
                         onAddToQueue = { course ->
                             if (isDemoMode) {
                                 val added = DemoData.addToGrabQueue(course)
@@ -1636,46 +1000,61 @@ fun CourseListRoute() {
             }
 
             selectedCourseForDetails?.let { course ->
+                val reason = course.viewOnlyReason()
+                val canSelect = !course.isSelected && reason == null
                 SystemDialog(
                     onDismissRequest = { selectedCourseForDetails = null },
                     title = {
-                        Text(
-                            text = course.name,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text(course.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     },
                     confirmButton = {
                         SystemPrimaryButton(
-                            text = "立即抢课",
+                            text = when {
+                                !canSelect -> "关闭"
+                                isDemoMode -> "立即抢课"
+                                else -> "确认选课"
+                            },
                             onClick = {
                                 selectedCourseForDetails = null
-                                scope.launch { performSelection(course) }
+                                if (canSelect) performSelection(course)
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
                     },
-                    dismissButton = {
+                    dismissButton = if (!canSelect) null else ({
                         SystemSecondaryButton(
-                            text = "加入队列",
+                            text = if (isDemoMode) "加入队列" else "取消",
                             onClick = {
                                 selectedCourseForDetails = null
-                                val added = if (isDemoMode) {
-                                    DemoData.addToGrabQueue(course)
-                                } else {
-                                    SmartSelector.getInstance().addToQueue(course)
+                                if (isDemoMode) {
+                                    val added = DemoData.addToGrabQueue(course)
+                                    GlassToaster.show(if (added) "已加入演示抢课队列" else "已经在演示队列中")
                                 }
-                                GlassToaster.show(if (added) "已加入抢课队列：${course.name}" else "已经在队列中：${course.name}")
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
-                    }
+                    })
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("教师：${course.teacher}", style = MaterialTheme.typography.bodyLarge)
-                        Text("时间：${course.time}", style = MaterialTheme.typography.bodyLarge)
-                        Text("地点：${course.location}", style = MaterialTheme.typography.bodyLarge)
-                        Text("余量：${course.available} / ${course.capacity}", style = MaterialTheme.typography.bodyLarge)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (course.jxbmc.isNotBlank()) Text("教学班　${course.jxbmc}")
+                        Text("教师　${course.teacher.ifBlank { "暂未公布" }}")
+                        Text("上课时间\n${course.time.takeUnless { it.isBlank() || it == "--" } ?: "暂未安排"}")
+                        Text("上课地点\n${course.location.takeUnless { it.isBlank() || it == "--" } ?: "暂未安排"}")
+                        Text("已选 / 容量　${course.selected} / ${course.capacity.takeIf { it > 0 } ?: "--"}")
+                        for ((field, label) in listOf("kkxymc" to "开课学院", "kclbmc" to "课程类别",
+                            "kcxzmc" to "课程性质", "jxms" to "教学模式", "skfsmc" to "授课方式")) {
+                            course.completeParams[field]?.takeIf { it.isNotBlank() && it != "--" }?.let {
+                                Text("$label　$it")
+                            }
+                        }
+                        course.selectionWindow()?.let { Text("选课时间\n$it") }
+                        when {
+                            course.isSelected -> Text("已选", fontWeight = FontWeight.SemiBold)
+                            reason != null -> Text("禁选 · $reason", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
@@ -1691,7 +1070,9 @@ fun CourseListRoute() {
             ) {
                 com.buct.course.ui.system.LiquidButton(
                     onClick = {
-                        val selected = courses.filter { it.classId in selectedClassIds }
+                        val selected = visibleCourses.filter {
+                            it.catalogSelectionKey() in selectedClassIds && !it.isSelected && it.viewOnlyReason() == null
+                        }
                         scope.launch {
                             performBatchSelection(selected)
                             exitMultiSelectMode()
@@ -1739,310 +1120,6 @@ internal fun FilterActionContent(activeCount: Int, expanded: Boolean, onAnchor: 
         )
         com.buct.course.ui.system.FilterCountBadge(activeCount,
             Modifier.align(Alignment.TopEnd).padding(top = 1.dp, end = 1.dp))
-    }
-}
-
-// Helper class to manage complex parsing logic (extracted from Fragment)
-private class CourseListLogicHelper(
-    val context: android.content.Context,
-    val school: SchoolConfig,
-    val requestSession: com.buct.course.manager.SessionToken,
-    val isCurrentRequest: () -> Boolean,
-    val onSuccess: (List<Course>) -> Unit,
-    val onError: (String) -> Unit,
-    // 🔧 渐进式加载回调：每加载一批就立即回调
-    val onProgress: ((List<Course>, Int, Int) -> Unit)? = null, // (累积课程, 已完成Tab数, 总Tab数)
-    // 🔧 新增：暴露 displayParams 给外部使用
-    val onDisplayParams: ((Map<String, String>) -> Unit)? = null,
-    val onTabParams: ((List<CourseTabParam>) -> Unit)? = null
-) {
-    private var indexParams = mutableMapOf<String, String>()
-    var displayParams = mutableMapOf<String, String>()  // 🔧 改为公开
-    
-    private var tabParamsList = mutableListOf<CourseTabParam>()
-    private var currentTabIndex = 0
-    private var allCourses = mutableListOf<Course>()
-
-    private fun request(action: (CourseApiClient) -> Unit) {
-        if (!isCurrentRequest()) return
-        val api = CourseApiClient.getInstance()
-        api.runWithSession(requestSession) { if (isCurrentRequest()) action(api) }
-    }
-    
-    fun parseIndexParamsAndFetch(html: String) {
-        if (!isCurrentRequest()) return
-        // Logic from parseIndexParams
-         try {
-            val pattern = """<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"[^>]*>""".toRegex()
-            pattern.findAll(html).forEach { match ->
-                indexParams[match.groupValues[1]] = match.groupValues[2]
-            }
-            
-            val pattern2 = """<input[^>]*value="([^"]*)"[^>]*name="([^"]+)"[^>]*>""".toRegex()
-            pattern2.findAll(html).forEach { match ->
-                 val name = match.groupValues[2]
-                 if (!indexParams.containsKey(name)) indexParams[name] = match.groupValues[1]
-            }
-
-            tabParamsList.clear()
-            tabParamsList.addAll(parseCourseTabParamsFromIndexHtml(html, indexParams))
-            onTabParams?.invoke(tabParamsList.toList())
-            
-            fetchDisplayPage()
-        } catch (e: Exception) {
-            onError("解析Index失败: ${e.message}")
-        }
-    }
-    
-    private fun fetchDisplayPage() {
-         if (tabParamsList.isEmpty()) { onError("未找到选课参数"); return }
-         
-         currentTabIndex = 0
-         allCourses.clear()
-         fetchNextCategory()
-    }
-    
-    private fun fetchNextCategory() {
-        if (!isCurrentRequest()) return
-        if (currentTabIndex >= tabParamsList.size) {
-            onSuccess(allCourses)
-            return
-        }
-        
-        val tab = tabParamsList[currentTabIndex]
-        currentTabIndex++
-        
-        request { api -> api.fetchCourseDisplayParamsWithKey(
-            school, tab.xkkzId, tab.kklxdm, tab.njdmId, tab.zyhId,
-            CourseNameKit.detectXkkzKey(indexParams),
-            object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                     // Try fetch list anyway (fallback)
-                     if (!isCurrentRequest()) return
-                     fetchCategoryList(tab)
-                }
-                override fun onResponse(call: Call, response: Response) {
-                    val html = response.body?.string() ?: ""
-                    
-                    // 检查是否返回了登录页面
-                    if (html.contains("<!doctype", ignoreCase = true) || html.contains("login", ignoreCase = true)) {
-                        android.util.Log.e("CourseListRoute", "⚠️ Step 2 (Display) 可能返回了登录页面! 前200字符: ${html.take(200)}")
-                    }
-                    
-                    // Parse display params
-                    val pattern = """<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"[^>]*>""".toRegex()
-                    pattern.findAll(html).forEach { match -> displayParams[match.groupValues[1]] = match.groupValues[2] }
-                    
-                    // 打印解析结果
-                    android.util.Log.d("CourseListRoute", "✅ Step 2 解析了 ${displayParams.size} 个 displayParams")
-                    if (displayParams.isNotEmpty()) {
-                        android.util.Log.d("CourseListRoute", "   关键参数: rwlx=${displayParams["rwlx"]}, xklc=${displayParams["xklc"]}, bklx_id=${displayParams["bklx_id"]}")
-                        // 🔧 回调传递 displayParams 给外部
-                        onDisplayParams?.invoke(displayParams.toMap())
-                    }
-                    
-                    fetchCategoryList(tab)
-                }
-            }
-        ) }
-    }
-    
-    // 分页状态变量（与 Web 版 course-fetcher.ts 一致）
-    private var currentKspage = 0
-    private var currentJspage = 10
-    private var currentTab: CourseTabParam? = null
-    private var currentMergedParams = mutableMapOf<String, String>()
-    // 🔧 xkkz 参数名自适应：xkkz_id（旧版）或 xkkz_xh（正方 V9）
-    private var currentXkkzKey: String = "xkkz_id"
-    
-    // 🔧 服务器延迟检测：重试配置
-    private var currentRetryCount = 0
-    private val MAX_RETRY_COUNT = 3 // 最大重试次数
-    private val RETRY_DELAY_MS = 2000L // 重试延迟（毫秒）
-    
-    private fun fetchCategoryList(tab: CourseTabParam) {
-        currentTab = tab
-        
-        // 合并参数
-        currentMergedParams.clear()
-        currentMergedParams.putAll(indexParams)
-        currentMergedParams.putAll(displayParams)
-        
-        android.util.Log.d("CourseListRoute", "📊 参数统计: indexParams=${indexParams.size}个, displayParams=${displayParams.size}个, 合并后=${currentMergedParams.size}个")
-        
-        currentXkkzKey = CourseNameKit.detectXkkzKey(currentMergedParams)
-        currentMergedParams[currentXkkzKey] = tab.xkkzId
-        currentMergedParams["kklxdm"] = tab.kklxdm
-        currentMergedParams["njdm_id"] = tab.njdmId
-        currentMergedParams["zyh_id"] = tab.zyhId
-        
-        currentKspage = 1
-        currentJspage = 10
-        currentRetryCount = 0
-        
-        android.util.Log.d("CourseListRoute", "开始获取分类 ${tab.kklxdm}: kspage=$currentKspage, jspage=$currentJspage")
-        fetchCategoryPage()
-    }
-    
-    // 获取分类的单页数据（递归调用实现多页获取）
-    private fun fetchCategoryPage() {
-        if (!isCurrentRequest()) return
-        val tab = currentTab ?: return
-        
-        // 🔧 关键修复：只发送 Web 版需要的特定参数，而不是全部参数
-        // 参考 course-fetcher.ts 的 buildFormDataPart1 函数
-        val formData = mutableMapOf<String, String>()
-        
-        // 辅助函数：获取参数值（支持带后缀的字段，如 jg_id_1）
-        fun getParam(baseName: String): String {
-            // 优先使用不带后缀的
-            currentMergedParams[baseName]?.takeIf { it.isNotEmpty() }?.let { return it }
-            // 查找带后缀的版本
-            for (i in 1..5) {
-                currentMergedParams["${baseName}_$i"]?.takeIf { it.isNotEmpty() }?.let { return it }
-            }
-            return ""
-        }
-        
-        // 基础参数
-        val kklxdm = tab.kklxdm
-        val rwlx = currentMergedParams["rwlx"] ?: "1"
-        val xklc = currentMergedParams["xklc"] ?: "2"
-        
-        formData["rwlx"] = rwlx
-        formData["xklc"] = xklc
-        formData["xkly"] = currentMergedParams["xkly"] ?: "0"
-        formData["bklx_id"] = currentMergedParams["bklx_id"] ?: "0"
-        formData["sfkkjyxdxnxq"] = currentMergedParams["sfkkjyxdxnxq"] ?: "0"
-        formData["kzkcgs"] = currentMergedParams["kzkcgs"] ?: "0"
-        
-        // 动态参数（从 mergedParams 获取）
-        val dynamicFields = listOf(
-            "xqh_id", "jg_id", "njdm_id_1", "zyh_id_1", "gnjkxdnj", "zyh_id",
-            "zyfx_id", "njdm_id", "bh_id", "bjgkczxbbjwcx", "xbm", "xslbdm", "mzm", "xz",
-            "ccdm", "xsbj", "sfkknj", "sfkkzy", "kzybkxy", "sfznkx", "zdkxms",
-            "sfkxq", "sfkcfx", "kkbk", "kkbkdj", "bklbkcj", "sfkgbcx",
-            "sfrxtgkcxd", "tykczgxdcs", "xkxnm", "xkxqm", "xkxskcgskg"
-        )
-        
-        // 默认值（根据 Web 版）
-        val defaultValues = mapOf(
-            "jg_id" to "05",
-            "gnjkxdnj" to "0",
-            "bjgkczxbbjwcx" to if (kklxdm == "05") "1" else "0",
-            "sfkknj" to "0",
-            "sfkkzy" to "0",
-            "kzybkxy" to "0",
-            "sfznkx" to "0",
-            "zdkxms" to "0",
-            "sfkxq" to "0",
-            "sfkcfx" to if (kklxdm == "05") "1" else "0",
-            "kkbk" to "0",
-            "kkbkdj" to "0",
-            "bklbkcj" to "0",
-            "sfkgbcx" to if (kklxdm == "05") "1" else "0",
-            "sfrxtgkcxd" to if (kklxdm == "05") "1" else "0",
-            "tykczgxdcs" to if (kklxdm == "05") "8" else "0"
-        )
-        
-        for (field in dynamicFields) {
-            val value = getParam(field)
-            formData[field] = value.ifEmpty { defaultValues[field] ?: "" }
-        }
-        
-        // 选项卡参数
-        formData["kklxdm"] = tab.kklxdm
-        formData[currentXkkzKey] = tab.xkkzId
-        // 🔧 正方 V9（如 mnust）：教务端校验 xkkz_xh，需与主键同时携带；
-        // Display 响应值为空时回退 Index 页面的 firstXkkzXh（与 Go 端 buildZFListForm 一致）
-        formData["xkkz_xh"] = currentMergedParams["xkkz_xh"]?.takeIf { it.isNotBlank() }
-            ?: currentMergedParams["firstXkkzXh"] ?: ""
-        android.util.Log.d("CourseListRoute", "🔧 xkkz 参数: $currentXkkzKey=${tab.xkkzId}, xkkz_xh=${formData["xkkz_xh"]}, firstXkkzId=${currentMergedParams["firstXkkzId"]}, firstXkkzXh=${currentMergedParams["firstXkkzXh"]}")
-        
-        // 分页参数
-        formData["kspage"] = currentKspage.toString()
-        formData["jspage"] = currentJspage.toString()
-        
-        // 其他固定参数
-        formData["bbhzxjxb"] = "0"
-        formData["rlkz"] = "0"
-        formData["xkzgbj"] = "0"
-        formData["jxbzb"] = ""
-        
-        val postBody = formData.entries.joinToString("&") { "${it.key}=${it.value}" }
-        
-        android.util.Log.d("CourseListRoute", "📄 请求页面: kspage=$currentKspage, jspage=$currentJspage")
-        
-        request { api -> api.fetchAvailableCourses(school, postBody, object: Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (!isCurrentRequest()) return
-                // 🔧 服务器延迟检测：失败时重试
-                if (currentRetryCount < MAX_RETRY_COUNT) {
-                    currentRetryCount++
-                    android.util.Log.w("CourseListRoute", "⚠️ 请求失败 (${e.message})，等待 ${RETRY_DELAY_MS}ms 后重试 ($currentRetryCount/$MAX_RETRY_COUNT)")
-                    try {
-                        Thread.sleep(RETRY_DELAY_MS)
-                    } catch (_: InterruptedException) {}
-                    fetchCategoryPage() // 重试当前页
-                } else {
-                    android.util.Log.e("CourseListRoute", "❌ 重试 $MAX_RETRY_COUNT 次后仍失败，跳过此分类")
-                    currentRetryCount = 0 // 重置计数器
-                    fetchNextCategory()
-                }
-            }
-            
-            override fun onResponse(call: Call, response: Response) {
-                val json = response.body?.string() ?: ""
-                if (!isCurrentRequest()) return
-                currentRetryCount = 0 // 🔧 成功后重置重试计数器
-                
-                // 检查 Step 3 是否返回了 HTML 而非 JSON
-                if (json.trimStart().startsWith("<")) {
-                    android.util.Log.e("CourseListRoute", "❌ Step 3 返回了 HTML 而非 JSON! 前300字符: ${json.take(300)}")
-                }
-                
-                try {
-                    val parsed = CourseParser.parseCourseListFromJson(json, currentMergedParams, displayParams)
-                    
-                    if (parsed.isEmpty()) {
-                        // 没有更多数据，这个分类获取完成
-                        android.util.Log.d("CourseListRoute", "✅ 分类 ${tab.kklxdm} 页面 kspage=$currentKspage 没有数据，分类获取完成")
-                        
-                        // 🔧 渐进式回调：每个分类完成后立即通知UI更新
-                        onProgress?.invoke(allCourses.toList(), currentTabIndex, tabParamsList.size)
-                        
-                        fetchNextCategory()
-                        return
-                    }
-                    
-                    // 补充分类参数
-                    parsed.forEach { c -> 
-                        c.kklxdm = tab.kklxdm
-                        c._xkkz_id = tab.xkkzId 
-                    }
-                    allCourses.addAll(parsed)
-                    
-                    android.util.Log.d("CourseListRoute", "分类 ${tab.kklxdm} 页面 kspage=$currentKspage 获取到 ${parsed.size} 门课程")
-                    
-                    // 🔧 每页数据获取后就立即更新UI（不等Tab完成）
-                    onProgress?.invoke(allCourses.toList(), currentTabIndex, tabParamsList.size)
-                    
-                    // 🔧 智能分页：根据获取数量动态调整下一页参数
-                    // 确保不漏课：下一页从当前结束位置开始
-                    val fetchedCount = parsed.size
-                    currentKspage = currentJspage + 1
-                    currentJspage = currentKspage + fetchedCount - 1 // 下一页大小基于实际获取数量
-                    
-                    android.util.Log.d("CourseListRoute", "📄 下一页参数: kspage=$currentKspage, jspage=$currentJspage")
-                    
-                    // 递归获取下一页
-                    fetchCategoryPage()
-                    
-                } catch(e: Exception) {
-                    fetchNextCategory()
-                }
-            }
-        }) }
     }
 }
 

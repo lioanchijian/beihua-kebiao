@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -112,6 +114,7 @@ fun AccountSwitcherDialog(
     onSelectFriend: (String) -> Unit = {}
 ) {
     SystemDialog(
+        glassButtons = true,
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -136,7 +139,10 @@ fun AccountSwitcherDialog(
             )
         }
     ) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             if (accounts.isEmpty()) {
                 Text(
                     text = "还没有保存其他账号，到「设置 → 账号管理」里添加。",

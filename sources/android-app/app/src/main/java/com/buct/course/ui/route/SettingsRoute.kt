@@ -45,7 +45,7 @@ import com.buct.course.update.UpdateDialog
 import com.buct.course.update.rememberUpdateState
 import com.buct.course.activation.ActivationManager
 import com.buct.course.manager.StudentLimitManager
-import androidx.compose.material3.IconButton
+import com.buct.course.ui.screen.SettingsActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -87,6 +87,14 @@ import com.buct.course.ui.theme.SemanticWarning
 fun SettingsRoute(
     onAccountChanged: () -> Unit = {}
 ) {
+    androidx.compose.runtime.CompositionLocalProvider(com.buct.course.ui.system.LocalGlassDialogButtons provides true) {
+        SettingsContent(onAccountChanged)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsContent(onAccountChanged: () -> Unit) {
     val context = LocalContext.current
     val isDemoMode = remember { UserManager.getInstance().isDemoMode }
     
@@ -1016,27 +1024,26 @@ private fun AccountManagerDialog(
                                 )
                             }
 
-                            Row(
+                            androidx.compose.foundation.layout.FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (isCurrent) {
                                     SystemStatusBadge(text = "当前账号", tone = SystemTone.Info)
                                 } else {
-                                    AccountActionButton(
+                                    SettingsActionButton(
                                         text = "切换",
                                         onClick = { onSwitchAccount(account.key) }
                                     )
                                 }
-                                Spacer(modifier = Modifier.weight(1f))
                                 if (hasPassword) {
-                                    AccountActionButton(
+                                    SettingsActionButton(
                                         text = "删除密码",
                                         onClick = { onDeletePassword(account) }
                                     )
                                 }
-                                AccountActionButton(
+                                SettingsActionButton(
                                     text = "删除账号",
                                     tint = com.buct.course.ui.theme.SemanticDanger,
                                     onClick = { onDeleteAccount(account) }
@@ -1055,28 +1062,6 @@ private fun AccountManagerDialog(
                 lineHeight = 18.sp
             )
         }
-    }
-}
-
-/** 账号卡里的小动作按钮：轻量胶囊，避免三个实心按钮在一行里互相抢注意力。 */
-@Composable
-private fun AccountActionButton(
-    text: String,
-    tint: Color = NeuPrimary,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = Modifier.clickable(onClick = onClick),
-        color = tint.copy(alpha = 0.12f),
-        shape = RoundedCornerShape(999.dp)
-    ) {
-        Text(
-            text = text,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = tint
-        )
     }
 }
 

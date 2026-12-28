@@ -7,6 +7,16 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import com.buct.course.ui.system.LiquidSwitch
+import com.buct.course.ui.system.LiquidSlider
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -29,6 +39,126 @@ import org.junit.Test
 class BuctCampusDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun switcherShowsEachAccountNameNextToItsOwnIdAndSelectsItsKey() {
+        assumeTrue(BuildConfig.UI_PREVIEW)
+        val accounts = listOf("示例甲", "示例乙").mapIndexed { index, name ->
+            com.buct.course.manager.UserManager.AccountRecord().apply {
+                studentId = "demo-${index + 1}"
+                key = "buct::$studentId"
+                studentName = name
+                schoolName = "示例学校"
+            }
+        }
+        var current by mutableStateOf(accounts.first().key)
+        compose.setContent {
+            CourseSelectorTheme {
+                AccountSwitcherDialog(accounts, current, { current = it }, {}, {})
+            }
+        }
+        accounts.forEach { account ->
+            compose.onNode(hasText(account.studentName) and hasText("${account.studentId} · 示例学校")).assertIsDisplayed()
+        }
+        compose.onNodeWithText("示例乙").performClick()
+        compose.runOnIdle { assertEquals(accounts.last().key, current) }
+        compose.onNode(hasText("示例乙") and hasContentDescription("当前账号")).assertExists()
+        compose.onNodeWithText("示例甲").performClick()
+        compose.runOnIdle { assertEquals(accounts.first().key, current) }
+    }
+
+    @Test fun glassPresetsKeepEveryDigitAndUnitVisibleAtLargeFontSizes() {
+        assumeTrue(BuildConfig.UI_PREVIEW)
+        var scale by mutableFloatStateOf(1f)
+        var labels by mutableStateOf(listOf("85%", "100%", "110%", "120%", "130%"))
+        var selected by mutableIntStateOf(0)
+        compose.setContent {
+            CourseSelectorTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Box(Modifier.width(228.dp)) { SettingsPresets(labels, selected) { selected = it } }
+                }
+            }
+        }
+        for (options in listOf(labels, listOf("32", "48", "64", "80", "96", "104", "112"),
+            listOf("小", "较小", "标准", "较大", "大"))) {
+            for (font in listOf(1f, 1.3f, 1.6f)) {
+                compose.runOnIdle { labels = options; scale = font; selected = 0 }
+                compose.onNodeWithText(options.last()).performClick().assertIsSelected()
+                options.forEach { label ->
+                    val results = mutableListOf<TextLayoutResult>()
+                    compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                        .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+                    val result = results.single()
+                    assertFalse("截断 $label / $font size=${result.size} bounds=${result.layoutInput.constraints} " +
+                        "height=${result.multiParagraph.height} width=${result.multiParagraph.maxIntrinsicWidth} " +
+                        "didOverflowWidth=${result.didOverflowWidth} end=${result.getLineEnd(0)}", result.hasVisualOverflow)
+                }
+            }
+        }
+    }
+
+    @Test fun fontSliderPreviewsDuringDragAndSavesOnceOnRelease() {
+        assumeTrue(BuildConfig.UI_PREVIEW)
+        var value by mutableFloatStateOf(1f)
+        var changes = 0
+        val saved = mutableListOf<Float>()
+        compose.setContent {
+            CourseSelectorTheme {
+                LiquidSlider(
+                    value = { value }, onValueChange = { value = it; changes++ },
+                    valueRange = 0.85f..1.30f,
+                    trackBrush = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Blue),
+                    modifier = Modifier.width(if (value < 1f) 252.dp else 268.dp).testTag("scale-control"),
+                    onValueChangeFinished = { saved += value }
+                )
+            }
+        }
+        val control = compose.onNodeWithTag("scale-control")
+        control.performTouchInput { down(androidx.compose.ui.geometry.Offset(2f, centerY)) }
+        compose.runOnIdle {
+            assertEquals(0.85f, value, 0.01f)
+            assertTrue(saved.isEmpty())
+        }
+        control.performTouchInput { moveTo(center); moveTo(androidx.compose.ui.geometry.Offset(width - 2f, centerY)); up() }
+        compose.runOnIdle {
+            assertTrue(changes > 1)
+            assertEquals(1, saved.size)
+            assertEquals(1.3f, saved.first(), 0.01f)
+        }
+        control.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { change -> change(1f) }
+        compose.runOnIdle {
+            assertEquals(2, saved.size)
+            assertEquals(1f, saved.last(), 0.001f)
+        }
+    }
+
+    @Test fun glassSwitchRespondsToTheWholeTrackDragAndDisabledState() {
+        assumeTrue(BuildConfig.UI_PREVIEW)
+        var active by mutableStateOf(true)
+        var calls = 0
+        compose.setContent {
+            CourseSelectorTheme {
+                var checked by remember { mutableStateOf(false) }
+                LiquidSwitch(checked, { checked = it; calls++ }, Modifier.testTag("glass-switch"), enabled = active)
+            }
+        }
+        val item = compose.onNodeWithTag("glass-switch")
+        item.assertIsOff().performTouchInput { click(androidx.compose.ui.geometry.Offset(width - 3f, centerY)) }
+        item.assertIsOn().performTouchInput { click(androidx.compose.ui.geometry.Offset(3f, centerY)) }
+        item.assertIsOff().performTouchInput { swipeRight() }
+        item.assertIsOn().performTouchInput { swipeLeft() }
+        item.assertIsOff().performTouchInput { swipeUp() }
+        item.assertIsOff()
+        item.performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(2f, 1f))
+            up()
+        }
+        item.assertIsOn().performTouchInput { click(center) }
+        compose.runOnIdle { active = false }
+        item.assertIsNotEnabled().performTouchInput { click(center) }
+        item.assertIsOff()
+        compose.runOnIdle { assertEquals(6, calls) }
+    }
+
     @Test fun settingsRowsAndBothEndsOfTheTrackAreClickable() {
         assumeTrue(BuildConfig.UI_PREVIEW)
         var notificationsAccepted = false
@@ -48,13 +178,20 @@ class BuctCampusDeviceTest {
         sync.assertIsOn().performTouchInput { click(center) }
         sync.assertIsOff().performTouchInput { click(androidx.compose.ui.geometry.Offset(width - 32.dp.toPx(), centerY)) }
         sync.assertIsOn()
+        sync.performTouchInput { swipe(
+            androidx.compose.ui.geometry.Offset(width - 22.dp.toPx(), centerY),
+            androidx.compose.ui.geometry.Offset(width - 72.dp.toPx(), centerY)
+        ) }
+        sync.assertIsOff()
+        sync.performTouchInput { click(androidx.compose.ui.geometry.Offset(width - 70.dp.toPx(), centerY)) }
+        sync.assertIsOn()
         alerts.performTouchInput { click(androidx.compose.ui.geometry.Offset(width - 52.dp.toPx(), centerY)) }
         alerts.assertIsOff()
         compose.runOnIdle { notificationsAccepted = true }
         alerts.performTouchInput { click(androidx.compose.ui.geometry.Offset(width - 32.dp.toPx(), centerY)) }
         alerts.assertIsOn().performTouchInput { click(center) }
         alerts.assertIsOff()
-        compose.runOnIdle { assertEquals(5, taps) }
+        compose.runOnIdle { assertEquals(7, taps) }
     }
 
     @Test fun financeShowsSpecificReasonAndSearchesEveryRecord() {

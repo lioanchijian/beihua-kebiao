@@ -34,6 +34,7 @@ public class Course {
     // 用于选课的额外参数
     public String xkid = ""; // 选课ID
     public String kklxdm = ""; // 课程类型代码
+    public String catalogTabName = ""; // 选课首页的分类标题，仅供显示，不参与提交
 
     // ============= Web版兼容字段 (用于3步选课流程) =============
     // 这些字段保存获取课程列表时使用的参数，用于后续选课
@@ -150,6 +151,7 @@ public class Course {
         copy.useExactMatch = this.useExactMatch;
         copy.xkid = this.xkid;
         copy.kklxdm = this.kklxdm;
+        copy.catalogTabName = this.catalogTabName;
         copy._rwlx = this._rwlx;
         copy._xklc = this._xklc;
         copy._xkly = this._xkly;

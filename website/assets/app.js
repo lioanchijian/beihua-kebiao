@@ -25,6 +25,8 @@
 })();
   var downloadLinks = document.querySelectorAll('a[href*="beihua-kebiao-latest.apk"]');
   if (downloadLinks.length) {
+    var versionPill = document.querySelector(".version-pill");
+    var websiteVersion = versionPill ? versionPill.textContent.trim().replace(/^v/, "") : "";
     var browserKey = "bhk_browser_id";
     var browserId = localStorage.getItem(browserKey);
     if (!browserId) {
@@ -37,7 +39,7 @@
           fetch("/api/stats/download", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ installId: browserId, source: "website", version: "1.0.9.10" }),
+            body: JSON.stringify({ installId: browserId, source: "website", version: websiteVersion }),
             keepalive: true
           }).catch(function () {});
         } catch (e) {}

@@ -121,28 +121,15 @@ public class CourseParser {
         try {
             Document doc = Jsoup.parse(html);
 
-            // 查找所有 type="hidden" 的 input 元素
-            Elements hiddenInputs = doc.select("input[type=\"hidden\"]");
-            for (Element input : hiddenInputs) {
+            for (Element input : doc.select("input[type=hidden], input:not([type])")) {
                 String name = input.attr("name");
                 String value = input.attr("value");
-                if (name != null && !name.isEmpty()) {
-                    params.put(name, value != null ? value : "");
-                    Log.d(TAG, "Found param: " + name + " = " + value);
+                if (!name.isEmpty()) {
+                    if (input.hasAttr("type")) params.put(name, value);
+                    else params.putIfAbsent(name, value);
                 }
+                if (!input.id().isEmpty()) params.putIfAbsent(input.id(), value);
             }
-
-            // 也查找所有没有明确type的input
-            Elements allInputs = doc.select("input:not([type])");
-            for (Element input : allInputs) {
-                String name = input.attr("name");
-                String value = input.attr("value");
-                if (name != null && !name.isEmpty() && !params.containsKey(name)) {
-                    params.put(name, value != null ? value : "");
-                    Log.d(TAG, "Found param (no type): " + name + " = " + value);
-                }
-            }
-
         } catch (Exception e) {
             Log.e(TAG, "Error parsing course params: " + e.getMessage());
         }
@@ -158,144 +145,129 @@ public class CourseParser {
     public static List<Course> parseCourseListFromJson(String json,
             java.util.Map<String, String> formParams,
             java.util.Map<String, String> completeParams) {
-        List<Course> courses = new ArrayList<>();
         try {
-            // 🔧 调试：打印前500个字符的原始JSON，确认内容
-            if (json.length() > 500) {
-                Log.d(TAG, "Course List Raw JSON (First 500): " + json.substring(0, 500));
-            } else {
-                Log.d(TAG, "Course List Raw JSON: " + json);
-            }
-
-            // 尝试直接解析为数组
-            JSONArray array;
-            if (json.trim().startsWith("[")) {
-                array = new JSONArray(json);
-            } else {
-                // 尝试从对象中提取数组
-                JSONObject obj = new JSONObject(json);
-                if (obj.has("tmpList")) {
-                    array = obj.getJSONArray("tmpList");
-                } else if (obj.has("courses")) {
-                    array = obj.getJSONArray("courses");
-                } else {
-                    Log.w(TAG, "Unknown JSON structure");
-                    return courses;
-                }
-            }
-
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject item = array.getJSONObject(i);
-                Course course = new Course();
-
-                // 课程基本信息
-                course.name = item.optString("kcmc", "");
-                course.courseId = item.optString("kch_id", item.optString("kch", ""));
-                course.classId = item.optString("jxb_id", "");
-                course.doJxbId = item.optString("do_jxb_id", course.classId);
-
-                // 教师信息
-                course.teacher = item.optString("jsxm", "");
-                if (course.teacher.isEmpty()) {
-                    String jsxx = item.optString("jsxx", "");
-                    if (jsxx.contains("/")) {
-                        course.teacher = jsxx.split("/")[1];
-                    }
-                }
-
-                // 🔧 教学班名称 (jxbmc)
-                course.jxbmc = item.optString("jxbmc", "");
-                if (!course.jxbmc.isEmpty()) {
-                    Log.d(TAG, "✅ Parsed jxbmc for " + course.name + ": " + course.jxbmc);
-                }
-
-                // 时间地点
-                course.time = item.optString("sksj", "--").replace("<br>", ", ").replace("<br/>", ", ");
-                course.location = item.optString("jxdd", "--").replace("<br>", ", ").replace("<br/>", ", ");
-
-                // 学分
-                course.credit = item.optString("xf", item.optString("jxbxf", ""));
-
-                // 容量信息
-                int capacity = item.optInt("jxbrl", item.optInt("jxbrs", 0));
-                int selected = item.optInt("yxzrs", 0);
-                course.capacity = capacity;
-                course.selected = selected;
-
-                // 状态判断
-                String sfxkbj = item.optString("sfxkbj", "");
-                if ("1".equals(sfxkbj)) {
-                    course.isSelected = true;
-                }
-
-                // 用于选课的额外参数
-                course.xkid = course.doJxbId; // 选课用的ID
-                course.kklxdm = item.optString("kklxdm", "");
-
-                // ============= Web版兼容: 保存请求参数 =============
-                // 从formParams中获取（获取课程列表时使用的参数）
-                // 🔧 xkkz 参数名兼容：formParams 键可能是 xkkz_id（旧版）或 xkkz_xh（正方 V9）
-                if (formParams != null) {
-                    course._rwlx = formParams.getOrDefault("rwlx", "");
-                    course._xklc = formParams.getOrDefault("xklc", "");
-                    course._xkly = formParams.getOrDefault("xkly", "0");
-                    course._xkkz_id = formParams.getOrDefault("xkkz_id", "");
-                    if (course._xkkz_id.isEmpty()) {
-                        course._xkkz_id = formParams.getOrDefault("xkkz_xh", "");
-                    }
-                    course.njdm_id = formParams.getOrDefault("njdm_id", "");
-                    course.zyh_id = formParams.getOrDefault("zyh_id", "");
-                    course.xqh_id = formParams.getOrDefault("xqh_id", "");
-                    course.jg_id = formParams.getOrDefault("jg_id", "");
-                    course.rlkz = formParams.getOrDefault("rlkz", "0");
-                    course.rlzlkz = formParams.getOrDefault("rlzlkz", "1");
-                    course.sxbj = formParams.getOrDefault("sxbj", "1");
-                    course.xxkbj = formParams.getOrDefault("xxkbj", "0");
-                    course.cxbj = formParams.getOrDefault("cxbj", "0");
-                    course.xkxnm = formParams.getOrDefault("xkxnm", "");
-                    course.xkxqm = formParams.getOrDefault("xkxqm", "");
-                }
-
-                // 从completeParams中获取（Display页面提取的参数）
-                if (completeParams != null) {
-                    course._sfkxq = completeParams.getOrDefault("sfkxq", "");
-                    course._xkxskcgskg = completeParams.getOrDefault("xkxskcgskg", "");
-                    // 保存完整参数供选课时使用
-                    course.completeParams.putAll(completeParams);
-                }
-
-                // 如果formParams中没有，尝试从JSON响应中获取
-                if (course._xkkz_id.isEmpty()) {
-                    course._xkkz_id = item.optString("xkkz_id", "");
-                    // 🔧 兼容正方 V9：JSON 字段可能是 xkkz_xh
-                    if (course._xkkz_id.isEmpty()) {
-                        course._xkkz_id = item.optString("xkkz_xh", "");
-                    }
-                }
-                if (course.njdm_id.isEmpty()) {
-                    course.njdm_id = item.optString("njdm_id", "");
-                }
-                if (course.zyh_id.isEmpty()) {
-                    course.zyh_id = item.optString("zyh_id", "");
-                }
-
-                if (!course.name.isEmpty()) {
-                    courses.add(course);
-                }
-            }
-
-            Log.d(TAG, "Parsed " + courses.size() + " courses from JSON");
-
-            // 验证参数保存
-            if (courses.size() > 0 && formParams != null) {
-                Course first = courses.get(0);
-                Log.d(TAG, "First course params: _rwlx=" + first._rwlx +
-                        ", _xklc=" + first._xklc + ", _xkkz_id=" + first._xkkz_id);
-            }
-
+            return parseCoursePage(json, formParams, completeParams);
         } catch (Exception e) {
-            Log.e(TAG, "Error parsing course list from JSON: " + e.getMessage());
+            Log.e(TAG, "Error parsing course list from JSON");
+            return new ArrayList<>();
         }
+    }
+
+    // 分页调用方需要区分有效的空页和错误响应，后者不能当作列表结束并写入缓存。
+    public static List<Course> parseCoursePage(String json,
+            Map<String, String> formParams, Map<String, String> completeParams) throws org.json.JSONException {
+        List<Course> courses = new ArrayList<>();
+        // 尝试直接解析为数组
+        JSONArray array;
+        if (json.trim().startsWith("[")) {
+            array = new JSONArray(json);
+        } else {
+            // 尝试从对象中提取数组
+            JSONObject obj = new JSONObject(json);
+            if (obj.has("tmpList")) {
+                array = obj.getJSONArray("tmpList");
+            } else if (obj.has("courses")) {
+                array = obj.getJSONArray("courses");
+            } else {
+                throw new org.json.JSONException("Missing course list");
+            }
+        }
+
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject item = array.getJSONObject(i);
+            Course course = new Course();
+
+            // 课程基本信息
+            course.name = item.optString("kcmc", "");
+            course.courseId = item.optString("kch_id", item.optString("kch", ""));
+            course.classId = item.optString("jxb_id", "");
+            course.doJxbId = item.optString("do_jxb_id", course.classId);
+
+            course.teacher = TeachingClassMatcher.teacher(item);
+            course.jxbmc = item.optString("jxbmc", "");
+
+            // 时间地点
+            course.time = item.optString("sksj", "--").replace("<br>", ", ").replace("<br/>", ", ");
+            course.location = item.optString("jxdd", "--").replace("<br>", ", ").replace("<br/>", ", ");
+
+            // 学分
+            course.credit = item.optString("xf", item.optString("jxbxf", ""));
+
+            // 容量信息
+            int capacity = item.optInt("jxbrl", item.optInt("jxbrs", 0));
+            int selected = item.optInt("yxzrs", 0);
+            course.capacity = capacity;
+            course.selected = selected;
+
+            // 状态判断
+            String sfxkbj = item.optString("sfxkbj", "");
+            if ("1".equals(sfxkbj)) {
+                course.isSelected = true;
+            }
+
+            // 用于选课的额外参数
+            course.xkid = course.doJxbId; // 选课用的ID
+            course.kklxdm = item.optString("kklxdm", "");
+
+            // ============= Web版兼容: 保存请求参数 =============
+            // 从formParams中获取（获取课程列表时使用的参数）
+            // 🔧 xkkz 参数名兼容：formParams 键可能是 xkkz_id（旧版）或 xkkz_xh（正方 V9）
+            if (formParams != null) {
+                course._rwlx = formParams.getOrDefault("rwlx", "");
+                course._xklc = formParams.getOrDefault("xklc", "");
+                course._xkly = formParams.getOrDefault("xkly", "0");
+                course._xkkz_id = formParams.getOrDefault("xkkz_id", "");
+                if (course._xkkz_id.isEmpty()) {
+                    course._xkkz_id = formParams.getOrDefault("xkkz_xh", "");
+                }
+                course.njdm_id = formParams.getOrDefault("njdm_id", "");
+                course.zyh_id = formParams.getOrDefault("zyh_id", "");
+                course.xqh_id = formParams.getOrDefault("xqh_id", "");
+                course.jg_id = formParams.getOrDefault("jg_id", "");
+                course.rlkz = formParams.getOrDefault("rlkz", "0");
+                course.rlzlkz = formParams.getOrDefault("rlzlkz", "1");
+                course.sxbj = formParams.getOrDefault("sxbj", "1");
+                course.xxkbj = formParams.getOrDefault("xxkbj", "0");
+                course.cxbj = formParams.getOrDefault("cxbj", "0");
+                course.xkxnm = formParams.getOrDefault("xkxnm", "");
+                course.xkxqm = formParams.getOrDefault("xkxqm", "");
+            }
+
+            // 从completeParams中获取（Display页面提取的参数）
+            if (completeParams != null) {
+                course._sfkxq = completeParams.getOrDefault("sfkxq", "");
+                course._xkxskcgskg = completeParams.getOrDefault("xkxskcgskg", "");
+                // 保存完整参数供选课时使用
+                course.completeParams.putAll(completeParams);
+            }
+
+            // 同一分类下的课程可以有不同的重修、辅修和验证码字段。
+            for (String key : new String[] { "cxbj", "fxbj", "dzm" }) {
+                if (!item.isNull(key)) course.completeParams.put(key, item.optString(key));
+            }
+            course.cxbj = item.optString("cxbj", course.cxbj);
+
+            // 如果formParams中没有，尝试从JSON响应中获取
+            if (course._xkkz_id.isEmpty()) {
+                course._xkkz_id = item.optString("xkkz_id", "");
+                // 🔧 兼容正方 V9：JSON 字段可能是 xkkz_xh
+                if (course._xkkz_id.isEmpty()) {
+                    course._xkkz_id = item.optString("xkkz_xh", "");
+                }
+            }
+            if (course.njdm_id.isEmpty()) {
+                course.njdm_id = item.optString("njdm_id", "");
+            }
+            if (course.zyh_id.isEmpty()) {
+                course.zyh_id = item.optString("zyh_id", "");
+            }
+
+            if (!course.name.isEmpty()) {
+                courses.add(course);
+            }
+        }
+
+        if (array.length() > 0 && courses.isEmpty()) throw new org.json.JSONException("Missing course names");
         return courses;
     }
 

@@ -140,10 +140,10 @@ fun ScheduleRoute() {
     var showAccountSwitcher by remember { mutableStateOf(false) }
     // 选中的「朋友的课表」（本地文件 id），非空时课表页展示对方的课表（只读）
     var viewingFriendId by rememberSaveable { mutableStateOf<String?>(null) }
-    val savedAccounts = remember(routeAccountKey, showAccountSwitcher) {
+    val savedAccounts = remember(session.token, showAccountSwitcher) {
         runCatching { UserManager.getInstance().savedAccounts }.getOrNull().orEmpty()
     }
-    val accountLabel = remember(routeAccountKey) {
+    val accountLabel = remember(session.token) {
         UserManager.getInstance().studentName?.takeIf { it.isNotBlank() } ?: "切换账号"
     }
     fun switchAccount(key: String) {

@@ -246,9 +246,7 @@ object StudentLimitManager {
                 .putString(KEY_BOUND_RECORDS, arr.toString())
                 .putStringSet(KEY_USED_NAMES, records.map { it.displayName }.toSet())
                 .apply()
-            Log.d(TAG, "已记录新学生: $studentName @ $schoolName, 当前共 ${records.size} 个")
-        } else {
-            Log.d(TAG, "学生 $studentName 已存在记录中")
+            Log.d(TAG, "新增学生绑定，当前共 ${records.size} 个")
         }
         true
     }

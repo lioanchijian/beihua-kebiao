@@ -49,8 +49,8 @@ object DemoData {
         course("WEB221", "WEB221-01", "Web 应用开发", "许知行", "周四 5-6节", "工训楼 B401", "3.0", 50, 39, "01"),
         course("DES116", "DES116-01", "交互设计基础", "沈嘉禾", "周五 1-2节", "艺术楼 208", "2.0", 40, 40, "10"),
         course("PSY108", "PSY108-01", "积极心理学", "顾清和", "周三 7-8节", "博雅楼 101", "1.5", 120, 118, "10"),
-        course("ART205", "ART205-01", "电影音乐赏析", "宋闻溪", "周二 9-10节", "大学生活动中心", "1.5", 100, 92, "10"),
-        course("ECO130", "ECO130-01", "经济学思维", "梁景明", "周四 1-2节", "博雅楼 305", "2.0", 80, 75, "10"),
+        course("ART205", "ART205-01", "电影音乐赏析", "宋闻溪", "周二 9-10节", "线上学习", "1.5", 100, 92, "10", tab = "网络课程"),
+        course("ECO130", "ECO130-01", "经济学思维", "梁景明", "周四 1-2节", "线上学习", "2.0", 80, 75, "10", tab = "网络课程"),
         course("PE087", "PE087-01", "羽毛球提高班", "方屿", "周五 5-6节", "东区体育馆", "1.0", 30, 29, "10"),
         course("ENG240", "ENG240-01", "学术英语写作", "何沐言", "周一 7-8节", "博学楼 C206", "2.0", 36, 31, "10")
     )
@@ -182,7 +182,8 @@ object DemoData {
         capacity: Int,
         selectedCount: Int,
         category: String,
-        selected: Boolean = false
+        selected: Boolean = false,
+        tab: String = if (category == "01") "主修课程" else "素质教育课"
     ) = Course().apply {
         this.courseId = courseId
         this.classId = classId
@@ -196,6 +197,7 @@ object DemoData {
         this.capacity = capacity
         this.selected = selectedCount
         this.kklxdm = category
+        this.catalogTabName = tab
         this.isSelected = selected
         this._xkkz_id = "demo-round-2026"
         this.njdm_id = "2024"

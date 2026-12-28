@@ -1,57 +1,49 @@
-# 更新清单双通道部署
+# 北化课表更新服务与旧版兼容
 
-站点根：`/var/www/beihua`。
+当前正式版为 1.0.9.26（116），2026-12-28 发布，非强制更新。旧版兼容路由见[1.0.9.25 发布与事故复盘](../../docs/1.0.9.25-发布记录.md)。
 
-## 文件对应
+## 先区分公网地址和磁盘文件
 
-| 本地文件 | 服务器路径 | 作用 |
-|---|---|---|
-| `website/version.json` | `/var/www/beihua/version.json` | 老客户端（<=1.0.9.18）入口，固定 1.0.9.19 桥接包 |
-| `website/version-latest.json` | `/var/www/beihua/version-latest.json` | 1.0.9.19+ 入口，指向 1.0.9.21 |
-| `website/download/beihua-kebiao-1.0.9.19.apk` | `/var/www/beihua/download/beihua-kebiao-1.0.9.19.apk` | 桥接包 |
-| `website/download/beihua-kebiao-1.0.9.21.apk` | `/var/www/beihua/download/beihua-kebiao-1.0.9.21.apk` | 正式签名包 |
-| `website/download/beihua-kebiao-latest.apk` | `/var/www/beihua/download/beihua-kebiao-latest.apk` | 官网主下载按钮，1.0.9.21 |
+官网 `buctkb.cn` 和 `www.buctkb.cn` 使用同一套规则，站点目录为 `/var/www/beihua`。
 
-## 上传顺序
+| 公网 GET | Nginx 读取的文件 | 当前结果 | 缺文件时 |
+| --- | --- | --- | --- |
+| `/version.json` | 内部转到 `/version-latest.json` | 正式版 116 | 503 |
+| `/version-latest.json` | `version-latest.json` | 正式版 116 | 503 |
+| `/version-legacy.json` | `version.json` | 桥接版 109 | 404 |
 
-1. 先传 `beihua-kebiao-1.0.9.19.apk`，再传 `version.json`。
-2. 确认老用户检查更新能看到 1.0.9.19 和桥接说明。
-3. 再传 `beihua-kebiao-1.0.9.21.apk`，覆盖 `beihua-kebiao-latest.apk`。
-4. 最后传 `version-latest.json`。
-5. **不要覆盖 `version.json`**：它必须一直留在 1.0.9.19。
+前两个地址必须直接返回字节相同的 JSON，无 30x。磁盘上的 `website/version.json` 保留桥接包，**不要把它覆盖成正式版，也不要把公网旧地址切回 109**。只用静态文件服务器预览会漏掉 Nginx 的内部转发。
 
-## Nginx 配置
+在现有 HTTPS `server` 内合并 [nginx-version-cache.conf](nginx-version-cache.conf)，旧的同名 `location` 应替换掉。线上已内联这些规则，不能重复 include。保留 HTTPS、HSTS、清单跨域读取和禁止缓存策略。不要影响 API、公告和下载目录的其他文件。
 
-把 `server/update/nginx-version-cache.conf` 放进站点 `server{}` 块，或在该块内 `include`：
+## 为什么要保留三个入口
 
-```nginx
-include /etc/nginx/snippets/beihua-version-cache.conf;
+- 1.0.9.22～24 和首发 1.0.9.25 只查 `/version.json`。清单有效就结束检查。旧地址先前返回 109，1.0.9.24 的本地版本是 114，客户端据此提示已经最新。
+- 1.0.9.18 与上述版本发出的请求缺少能可靠区分版本的字段。不能根据 IP、User-Agent、缓存或请求先后猜版本。1.0.9.18 及更早用户请先从[官网](https://buctkb.cn/#download)覆盖安装 [1.0.9.19 桥接包](https://buctkb.cn/download/beihua-kebiao-1.0.9.19.apk)，再到设置检查更新。保留原应用和数据。
+- 1.0.9.19～21 及官网修正版 1.0.9.25 优先读取 `/version-latest.json`。首发和修正版的 `versionCode` 都是 115。两个版本都可检测到版本码 116。
+- GitHub 的 v1.0.9.25 资产与官网修正版哈希不同，在重新核对通过前不列作镜像。
+
+## 每次发版
+
+1. 在实际发布分支核对提交、签名和版本。检查上一版已发布 APK 的更新路径、签名轮换逻辑和本次合并的差异。新包需要让旧用户看到更新时，真实 APK 的 `versionCode` 必须递增。
+2. 先本地核验。保留 1.0.9.19 桥接包和磁盘上的 `version.json`。生成新版本直链 APK 与 `beihua-kebiao-latest.apk`，校验它们和正式清单的 SHA-256。发版时优先使用新文件名，避免同名包残留在缓存中。
+3. 经授权后备份站点和生效的 Nginx 配置，核对备份可读。先上传并核实安装包，再原子替换 `version-latest.json`，再更新页面。更改 Nginx 时先运行 `nginx -t`，通过后平滑重载。不要整目录覆盖站点。
+4. 从公网验主站、备用站的三个入口、页面及每个 APK。上一正式版须实际检查更新并通过 APK 校验，同版本不能弹出升级。老签名设备另走桥接测试。新旧入口、安装包或签名不一致时停止分发，按备份恢复受影响文件。
+5. 对照 GitHub 远端提交、标签指向、Release 资产的 SHA-256 与官网。只在校验通过且有发布授权时启用对应镜像。版本名、文件名、字节数相同不足以证明文件相同。
+
+## 在工程根目录验证
+
+需要 Python 3 和 `website/` 下的首页、两份清单。离线与本地 Nginx 检查还需要把受信任的正式版、latest 和 1.0.9.19 APK 放在 `website/download/`，这些包可能不在 Git 中。
+
+```sh
+# 静态文件和包内容
+python -X utf8 server/update/verify_updates.py
+# Linux 或 WSL 内用临时站点测真实 Nginx，包含清单缺失时的行为
+python3 server/update/verify_updates.py --nginx /usr/sbin/nginx
+# 公网只读检查，包含带参数的旧路径、下载和哈希
+python -X utf8 server/update/verify_updates.py --online
+# 启用 GitHub 下载前单独核对 Release 资产。历史版本 1.0.9.25 的首发包和官网修正版不同
+python -X utf8 server/update/verify_updates.py --github
 ```
 
-它只给 `version.json`、`version-latest.json`、`latest.apk` 加 `expires -1`，不覆盖站点级 HSTS / nosniff 等 `add_header`。
-
-## 验证
-
-```bash
-curl -sS https://buctkb.cn/version.json | python3 -m json.tool
-curl -sS https://buctkb.cn/version-latest.json | python3 -m json.tool
-curl -sSI https://buctkb.cn/version.json | grep -i cache-control
-curl -sSI https://buctkb.cn/version-latest.json | grep -i cache-control
-curl -sSI https://buctkb.cn/download/beihua-kebiao-1.0.9.19.apk
-curl -sSI https://buctkb.cn/download/beihua-kebiao-latest.apk
-sha256sum /var/www/beihua/download/beihua-kebiao-1.0.9.19.apk
-sha256sum /var/www/beihua/download/beihua-kebiao-1.0.9.21.apk
-```
-
-期望：
-
-- `version.json`：`versionCode=109`，sha256 `73784221…4a571d`
-- `version-latest.json`：`versionCode=111`，sha256 `38D58250…98CB41`
-- 两个清单响应头为 `Cache-Control: no-cache`（`expires -1` 的实际输出）。
-- 两个 APK 的 sha256 与清单一致。
-
-## 注意
-
-- 不主动上传；只有明确说「上传」才部署。
-- 不把 `version.json` 改成最新版，否则 1.0.9.18 的旧更新器会拒绝新签名包。
-- `version-latest.json` 只在 1.0.9.19 桥接版铺开后才有意义；提前上传不会伤害老客户端，但会让已升级到 1.0.9.19 的用户直接看到 1.0.9.21。
+脚本检查 APK 中的更新路径和签名轮换相关字符串。上线前还要用 `apksigner verify` 核验签名，并在隔离设备上测试覆盖安装。校验脚本不上传、不修改正式服务器。

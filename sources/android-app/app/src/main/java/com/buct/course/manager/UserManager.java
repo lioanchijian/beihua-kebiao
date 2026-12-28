@@ -44,6 +44,7 @@ public class UserManager {
     private static final String KEY_LOGIN_MODE = "login_mode";
     private static final String KEY_ACCOUNTS = "saved_accounts";
     private static final String KEY_CURRENT_ACCOUNT_KEY = "current_account_key";
+    private static final String KEY_ACCOUNT_IDENTITY_FIXED = "account_identity_fixed_v1";
 
     private Context appContext;
 
@@ -118,6 +119,8 @@ public class UserManager {
 
     public void setCurrentSchool(SchoolConfig school) {
         if (school != null && getSchoolById(school.id) == null) return;
+        // 登录中的学校只能随已验证的账号一起更换。
+        if (hasSavedCookie()) return;
         this.currentSchool = school == null ? null : getSchoolById(school.id);
         saveLoginState(); // 保存学校选择
     }
@@ -142,37 +145,19 @@ public class UserManager {
 
     // ========== Cookie、登录状态与账号记录持久化 ==========
 
-    // 保存登录状态到 SharedPreferences
-    public void saveLoginState() {
-        if (appContext == null || isDemoMode)
-            return;
-
-        try {
-            SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            SharedPreferences.Editor editor = prefs.edit();
-
-            editor.putBoolean(KEY_LOGGED_IN, isLoggedIn);
-            editor.putString(KEY_STUDENT_NAME, studentName != null ? studentName : "");
-            editor.putString(KEY_STUDENT_ID, studentId != null ? studentId : "");
-            editor.putString(KEY_COOKIE, savedCookie != null ? savedCookie : "");
-            editor.putLong(KEY_COOKIE_SAVE_TIME, System.currentTimeMillis());
-            if (currentAccountKey != null && !currentAccountKey.isEmpty()) {
-                editor.putString(KEY_CURRENT_ACCOUNT_KEY, currentAccountKey);
+    private void saveLoginState() {
+        if (appContext == null || isDemoMode) return;
+        synchronized (sessionState) {
+            if (isLoggedIn && currentSchool != null && hasSavedCookie()) {
+                AccountRecord record = buildCurrentAccountRecord();
+                if (record != null && persistAccount(record)) currentAccountKey = record.key;
+                return;
             }
-
+            // 尚未登录时只记住学校，不用上一账号的信息创建新记录。
             if (currentSchool != null) {
-                editor.putString(KEY_CURRENT_SCHOOL_ID, currentSchool.id);
+                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putString(KEY_CURRENT_SCHOOL_ID, currentSchool.id).apply();
             }
-
-            editor.apply();
-
-            if (isLoggedIn && currentSchool != null && savedCookie != null && !savedCookie.isEmpty()) {
-                upsertCurrentAccountRecord();
-            }
-
-            Log.d(TAG, "登录状态已保存: isLoggedIn=" + isLoggedIn);
-        } catch (Exception e) {
-            Log.e(TAG, "保存登录状态失败: " + e.getMessage());
         }
     }
 
@@ -212,6 +197,7 @@ public class UserManager {
             }
 
             migrateLegacyAccountIfNeeded(prefs);
+            repairLegacyIdentities(prefs);
 
             currentAccountKey = prefs.getString(KEY_CURRENT_ACCOUNT_KEY, "");
             if (!currentAccountKey.isEmpty()) {
@@ -257,46 +243,44 @@ public class UserManager {
         installSession(true);
     }
 
-    public void saveCookieLogin(String cookie) {
-        this.savedCookie = cookie != null ? cookie : "";
-        this.isLoggedIn = !this.savedCookie.isEmpty();
-        this.sessionPassword = "";
-        currentAccountKey = buildAccountKey(currentSchool, "", studentId, studentName);
-        if (appContext != null) {
-            SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            prefs.edit()
-                    .putString(KEY_LOGIN_MODE, "cookie")
-                    .remove(KEY_USERNAME)
-                    .apply();
-        }
-        saveLoginState();
-        installSession(true);
-    }
+    /**
+     * 登录验证通过后只保存完整的新记录。不要对上一账号逐个调用 setter，
+     * 否则新姓名、学号会与上一个用户名和 Cookie 一起落盘。
+     * username 为 null 表示网页或 Cookie 登录。
+     */
+    public boolean saveValidatedLogin(SchoolConfig school, String id, String name, String cookie,
+                                      String username, String password) {
+        if (appContext == null || school == null || getSchoolById(school.id) == null ||
+                cookie == null || cookie.trim().isEmpty()) return false;
+        AccountRecord record = new AccountRecord();
+        record.schoolId = school.id;
+        record.schoolName = getSchoolById(school.id).name;
+        record.username = firstNotBlank(username);
+        record.studentId = firstNotBlank(id, record.username);
+        record.studentName = firstNotBlank(name);
+        record.loginMode = username == null ? "cookie" : "password";
+        record.cookie = cookie;
+        record.cookieSaveTime = System.currentTimeMillis();
+        record.key = buildAccountKey(school, record.username, record.studentId, record.studentName);
+        if (record.key.isEmpty() || (record.isPasswordMode() && record.username.isEmpty())) return false;
 
-    public void savePasswordLogin(String username, String cookie, String password) {
-        this.savedCookie = cookie != null ? cookie : "";
-        this.isLoggedIn = !this.savedCookie.isEmpty();
-        this.sessionPassword = password != null ? password : "";
-        String key = buildAccountKey(currentSchool, username, studentId, studentName);
-        if (!key.isEmpty()) {
-            currentAccountKey = key;
-            if (!this.sessionPassword.isEmpty()) {
-                sessionPasswords.put(key, this.sessionPassword);
-                // 落盘（Keystore 加密）：冷启动后仍能静默续期，这是"账号永久保存"的落点
-                if (appContext != null) {
-                    CredentialStore.INSTANCE.save(appContext, key, this.sessionPassword);
+        synchronized (sessionState) {
+            if (record.studentName.isEmpty() || "同学".equals(record.studentName)) {
+                AccountRecord prior = findAccountRecord(record.key);
+                if (prior != null && !record.studentId.isEmpty() && record.studentId.equals(prior.studentId)) {
+                    record.studentName = firstNotBlank(prior.studentName, record.studentName);
                 }
             }
+            if (!persistAccount(record)) return false;
+            if (record.isPasswordMode() && password != null && !password.isEmpty()) {
+                sessionPasswords.put(record.key, password);
+                CredentialStore.INSTANCE.save(appContext, record.key, password);
+            }
+            useAccountIdentity(record, getSchoolById(record.schoolId));
+            sessionPassword = record.isPasswordMode() && password != null ? password : "";
+            installSession(true);
+            return true;
         }
-        if (appContext != null) {
-            SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            prefs.edit()
-                    .putString(KEY_USERNAME, username != null ? username : "")
-                    .putString(KEY_LOGIN_MODE, "password")
-                    .apply();
-        }
-        saveLoginState();
-        installSession(true);
     }
 
     /**
@@ -430,6 +414,62 @@ public class UserManager {
         }
     }
 
+    /**
+     * 旧版连续登录时可能覆盖上一条记录的学号和姓名。绑定记录单独保存于登录确认时，
+     * 只按学校和原账号键精确匹配。不要按姓名合并，也不能拿被覆盖的学号去找人。
+     */
+    private void repairLegacyIdentities(SharedPreferences prefs) {
+        if (prefs.getBoolean(KEY_ACCOUNT_IDENTITY_FIXED, false)) return;
+        try {
+            JSONArray accounts = new JSONArray(prefs.getString(KEY_ACCOUNTS, "[]"));
+            Map<String, String> names = new HashMap<>();
+            if (accounts.length() > 0) {
+                for (StudentLimitManager.BoundStudentRecord bound : StudentLimitManager.INSTANCE.getBoundStudents(appContext)) {
+                    String id = bound.getStudentId().trim();
+                    String name = bound.getStudentName().trim();
+                    if (!id.isEmpty() && !name.isEmpty() && !"同学".equals(name)) {
+                        names.put(bound.getSchoolId() + "::" + id, name);
+                    }
+                }
+            }
+            String active = prefs.getString(KEY_CURRENT_ACCOUNT_KEY, "");
+            SharedPreferences.Editor editor = prefs.edit();
+            boolean changed = false;
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject item = accounts.getJSONObject(i);
+                AccountRecord account = accountFromJson(item);
+                String prefix = account.schoolId + "::";
+                if (getSchoolById(account.schoolId) == null || !account.key.startsWith(prefix)) continue;
+                String id = account.key.substring(prefix.length());
+                String name = names.get(account.key);
+                if (name == null) {
+                    // 缺少绑定信息时，只有明确串成另一条学号的数字账号才回退到学号。
+                    if (!id.matches("[0-9]+") || !id.equals(account.username) ||
+                            id.equals(account.studentId) || !account.studentId.matches("[0-9]+")) continue;
+                    boolean copied = false;
+                    for (int j = 0; j < accounts.length(); j++) {
+                        JSONObject other = accounts.getJSONObject(j);
+                        if ((prefix + account.studentId).equals(other.optString("key")) &&
+                                account.studentName.equals(other.optString("studentName"))) {
+                            copied = true;
+                            break;
+                        }
+                    }
+                    if (!copied) continue;
+                    name = "";
+                }
+                if (id.equals(account.studentId) && name.equals(account.studentName)) continue;
+                item.put("studentId", id).put("studentName", name);
+                if (account.key.equals(active)) editor.putString(KEY_STUDENT_ID, id).putString(KEY_STUDENT_NAME, name);
+                changed = true;
+            }
+            if (changed) editor.putString(KEY_ACCOUNTS, accounts.toString());
+            editor.putBoolean(KEY_ACCOUNT_IDENTITY_FIXED, true).apply();
+        } catch (Exception e) {
+            Log.w(TAG, "无法核对旧版账号信息: " + e.getClass().getSimpleName());
+        }
+    }
+
     private String buildAccountKey(SchoolConfig school, String username, String studentId, String studentName) {
         if (school == null || school.id == null || school.id.isEmpty()) return "";
         String identity = firstNotBlank(username, studentId, studentName);
@@ -525,27 +565,34 @@ public class UserManager {
         return record.key.isEmpty() ? null : record;
     }
 
-    private void upsertCurrentAccountRecord() {
-        AccountRecord record = buildCurrentAccountRecord();
-        if (record == null) return;
-        List<AccountRecord> records = loadAccountRecords();
-        boolean replaced = false;
-        for (int i = 0; i < records.size(); i++) {
-            if (record.key.equals(records.get(i).key)) {
-                records.set(i, record);
-                replaced = true;
-                break;
-            }
-        }
-        if (!replaced) {
-            records.add(record);
-        }
-        currentAccountKey = record.key;
-        saveAccountRecords(records);
-        if (appContext != null) {
+    /** 一次提交当前身份、登录方式和账号列表，避免进程重启后读到两次登录的混合状态。 */
+    private boolean persistAccount(AccountRecord record) {
+        try {
             SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            prefs.edit().putString(KEY_CURRENT_ACCOUNT_KEY, currentAccountKey).apply();
+            JSONArray accounts = new JSONArray(prefs.getString(KEY_ACCOUNTS, "[]"));
+            int index = 0;
+            while (index < accounts.length() && !record.key.equals(accountFromJson(accounts.getJSONObject(index)).key)) {
+                index++;
+            }
+            accounts.put(index, accountToJson(record));
+            writeActiveAccount(prefs.edit(), record).putString(KEY_ACCOUNTS, accounts.toString()).apply();
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "无法保存账号记录: " + e.getClass().getSimpleName());
+            return false;
         }
+    }
+
+    private SharedPreferences.Editor writeActiveAccount(SharedPreferences.Editor editor, AccountRecord record) {
+        return editor.putBoolean(KEY_LOGGED_IN, true)
+                .putString(KEY_STUDENT_NAME, record.studentName)
+                .putString(KEY_STUDENT_ID, record.studentId)
+                .putString(KEY_COOKIE, record.cookie)
+                .putString(KEY_CURRENT_SCHOOL_ID, record.schoolId)
+                .putString(KEY_CURRENT_ACCOUNT_KEY, record.key)
+                .putString(KEY_USERNAME, record.username)
+                .putString(KEY_LOGIN_MODE, record.loginMode)
+                .putLong(KEY_COOKIE_SAVE_TIME, record.cookieSaveTime);
     }
 
     private AccountRecord findAccountRecord(String accountKey) {
@@ -596,9 +643,20 @@ public class UserManager {
     }
 
     public boolean switchToAccount(String accountKey) {
-        AccountRecord record = findAccountRecord(accountKey);
-        if (record == null) return false;
-        return applyAccountRecord(record, true);
+        synchronized (sessionState) {
+            AccountRecord record = findAccountRecord(accountKey);
+            return record != null && applyAccountRecord(record, true);
+        }
+    }
+
+    private void useAccountIdentity(AccountRecord record, SchoolConfig school) {
+        currentSchool = school;
+        studentName = record.studentName != null ? record.studentName : "";
+        studentId = record.studentId != null ? record.studentId : "";
+        savedCookie = record.cookie != null ? record.cookie : "";
+        currentAccountKey = record.key != null ? record.key : "";
+        isLoggedIn = true;
+        isDemoMode = false;
     }
 
     private boolean applyAccountRecord(AccountRecord record, boolean persist) {
@@ -608,14 +666,7 @@ public class UserManager {
             Log.w(TAG, "切换账号失败，找不到学校: " + record.schoolId);
             return false;
         }
-
-        currentSchool = school;
-        studentName = record.studentName != null ? record.studentName : "";
-        studentId = record.studentId != null ? record.studentId : "";
-        savedCookie = record.cookie != null ? record.cookie : "";
-        currentAccountKey = record.key != null ? record.key : "";
-        isLoggedIn = true;
-        isDemoMode = false;
+        useAccountIdentity(record, school);
         // 密码从内存缓存回填，miss 就读 Keystore —— loadLoginState() 也走这里，
         // 所以这一行就是"杀进程重开后仍能自动续期"的关键。
         String cachedPassword = sessionPasswords.get(currentAccountKey);
@@ -631,17 +682,7 @@ public class UserManager {
 
         if (persist && appContext != null) {
             SharedPreferences prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            prefs.edit()
-                    .putBoolean(KEY_LOGGED_IN, true)
-                    .putString(KEY_STUDENT_NAME, studentName)
-                    .putString(KEY_STUDENT_ID, studentId)
-                    .putString(KEY_COOKIE, savedCookie)
-                    .putString(KEY_CURRENT_SCHOOL_ID, school.id)
-                    .putString(KEY_CURRENT_ACCOUNT_KEY, currentAccountKey)
-                    .putString(KEY_USERNAME, record.username != null ? record.username : "")
-                    .putString(KEY_LOGIN_MODE, record.loginMode != null ? record.loginMode : "cookie")
-                    .putLong(KEY_COOKIE_SAVE_TIME, System.currentTimeMillis())
-                    .apply();
+            writeActiveAccount(prefs.edit(), record).apply();
         }
 
         installSession(persist);
@@ -799,17 +840,7 @@ public class UserManager {
         return studentName;
     }
 
-    public void setStudentName(String studentName) {
-        this.studentName = studentName;
-        saveLoginState();
-    }
-
     public String getStudentId() {
         return studentId;
-    }
-
-    public void setStudentId(String studentId) {
-        this.studentId = studentId;
-        saveLoginState();
     }
 }

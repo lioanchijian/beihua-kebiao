@@ -9,7 +9,7 @@ import org.json.JSONObject
 /**
  * 课程列表缓存管理器
  * - 缓存有效期为1小时
- * - 只有手动刷新才会重新加载
+ * - 仅用作列表占位，详情参数由当前选课页面重新获取
  */
 object CourseCacheManager {
     private const val PREF_NAME = "course_cache"
@@ -51,6 +51,7 @@ object CourseCacheManager {
             put("isSelected", course.isSelected)
             put("credit", course.credit ?: "")
             put("kklxdm", course.kklxdm ?: "")
+            put("catalogTabName", course.catalogTabName.orEmpty())
             put("_xkkz_id", course._xkkz_id ?: "")
             put("njdm_id", course.njdm_id ?: "")
             put("zyh_id", course.zyh_id ?: "")
@@ -76,6 +77,7 @@ object CourseCacheManager {
             isSelected = obj.optBoolean("isSelected", false)
             credit = obj.optString("credit", "")
             kklxdm = obj.optString("kklxdm", "")
+            catalogTabName = obj.optString("catalogTabName", "")
             _xkkz_id = obj.optString("_xkkz_id", "")
             njdm_id = obj.optString("njdm_id", "")
             zyh_id = obj.optString("zyh_id", "")
@@ -117,7 +119,7 @@ object CourseCacheManager {
                 .putString(coursesKey(normalizedAccountKey), jsonArray.toString())
                 .putLong(timestampKey(normalizedAccountKey), now)
                 .apply()
-            android.util.Log.d("CourseCacheManager", "缓存了 ${courses.size} 门课程: $normalizedAccountKey")
+            android.util.Log.d("CourseCacheManager", "缓存了 ${courses.size} 个教学班")
         } catch (e: Exception) {
             android.util.Log.e("CourseCacheManager", "保存缓存失败: ${e.message}")
         }
@@ -144,7 +146,7 @@ object CourseCacheManager {
             val prefs = getPrefs(context)
             val timestamp = prefs.getLong(timestampKey(normalizedAccountKey), 0L)
             if (!isTimestampValid(timestamp)) {
-                android.util.Log.d("CourseCacheManager", "缓存已过期或不存在: $normalizedAccountKey")
+                android.util.Log.d("CourseCacheManager", "缓存已过期或不存在")
                 return null
             }
             
@@ -158,10 +160,10 @@ object CourseCacheManager {
             cachedCourses = courses
             cacheTimestamp = timestamp
             cachedAccountKey = normalizedAccountKey
-            android.util.Log.d("CourseCacheManager", "从磁盘恢复缓存: ${courses.size} 门课程")
+            android.util.Log.d("CourseCacheManager", "从磁盘恢复缓存: ${courses.size} 个教学班")
             return courses
         } catch (e: Exception) {
-            android.util.Log.e("CourseCacheManager", "读取缓存失败: ${e.message}")
+            android.util.Log.e("CourseCacheManager", "读取缓存失败: ${e.javaClass.simpleName}")
             return null
         }
     }

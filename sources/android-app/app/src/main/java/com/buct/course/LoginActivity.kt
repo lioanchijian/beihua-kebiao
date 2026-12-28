@@ -1012,25 +1012,23 @@ class LoginActivity : androidx.fragment.app.FragmentActivity() {
                 return
             }
         }
-        userManager.currentSchool = selectedLoginSchool ?: return
-        userManager.isLoggedIn = true
-        userManager.studentId = bindingStudentId
-        userManager.studentName = studentName
-        
-        // 保存 Cookie 用于下次自动登录
+        val school = selectedLoginSchool ?: return
+        // 旧账号可能仍处于登录状态。新身份通过验证后与对应会话一起切换。
+        if (!userManager.saveValidatedLogin(
+                school, bindingStudentId, studentName, cookieStr.trim(),
+                pendingPasswordUsername.takeIf { pendingPasswordLogin },
+                pendingPasswordValue.takeIf { pendingPasswordLogin }
+            )) {
+            errorMessage = "未能保存登录信息，请重新登录"
+            discardPendingPasswordLogin()
+            return
+        }
         if (pendingPasswordLogin) {
-            userManager.savePasswordLogin(
-                pendingPasswordUsername,
-                cookieStr.trim(),
-                pendingPasswordValue
-            )
             // 身份验证完成、账号已确定后再保存本次 CAS 会话，首次进入页面无需再输一次密码。
             if (pendingPortalCookies.isNotBlank()) {
                 runCatching { com.buct.course.login.BuctWebVpn.updateSidCookies(pendingPortalCookies) }
             }
             com.buct.course.utils.SessionRenewer.loginSucceeded(userManager.sessionState.token)
-        } else {
-            userManager.saveCookieLogin(cookieStr.trim())
         }
         discardPendingPasswordLogin()
         Log.d(TAG, "Cookie 已保存，下次可自动登录")

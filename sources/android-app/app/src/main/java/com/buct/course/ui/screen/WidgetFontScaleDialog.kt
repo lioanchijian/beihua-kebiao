@@ -1,38 +1,29 @@
 package com.buct.course.ui.screen
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.buct.course.manager.ScheduleSettingsManager
-import com.buct.course.ui.system.GlassTextField
 import com.buct.course.ui.system.SystemDialog
 import com.buct.course.ui.system.SystemPrimaryButton
 import com.buct.course.ui.system.SystemSecondaryButton
@@ -82,6 +73,7 @@ fun WidgetFontScaleDialog(onDismiss: () -> Unit) {
     }
 
     SystemDialog(
+        glassButtons = true,
         onDismissRequest = {
             commitAndRefresh()
             onDismiss()
@@ -118,7 +110,7 @@ fun WidgetFontScaleDialog(onDismiss: () -> Unit) {
             )
         }
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             // 预览卡片：与小组件同构（课名 / 时间 / 教室），字号跟随滑杆实时变化
             Column(
                 modifier = Modifier
@@ -154,70 +146,30 @@ fun WidgetFontScaleDialog(onDismiss: () -> Unit) {
 
             Spacer(Modifier.height(16.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Slider(
-                    value = current,
-                    onValueChange = {
-                        current = it
-                        percentText = percentOf(it).toString()
-                    },
-                    onValueChangeFinished = {
-                        manager.widgetFontScale = current
-                        refreshWidgets(context)
-                    },
-                    valueRange = ScheduleSettingsManager.WIDGET_FONT_MIN..ScheduleSettingsManager.WIDGET_FONT_MAX,
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(10.dp))
-                GlassTextField(
-                    value = percentText,
-                    onValueChange = { raw ->
-                        val digits = raw.filter { it.isDigit() }.take(3)
-                        percentText = digits
-                        if (digits.isNotEmpty()) applyPercent(digits)
-                    },
-                    modifier = Modifier.width(62.dp),
-                    placeholder = "100",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    minHeight = 44.dp
-                )
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text = "%",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            SettingsValueRow(
+                value = current,
+                range = ScheduleSettingsManager.WIDGET_FONT_MIN..ScheduleSettingsManager.WIDGET_FONT_MAX,
+                draft = percentText,
+                unit = "%",
+                onSlide = { current = it; percentText = percentOf(it).toString() },
+                onFinish = {
+                    manager.widgetFontScale = current
+                    refreshWidgets(context)
+                },
+                onInput = { percentText = it; applyPercent(it) }
+            )
 
             Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ScheduleSettingsManager.WIDGET_FONT_SNAPS.forEachIndexed { index, snap ->
-                    WidgetFontChip(
-                        selected = abs(current - snap) < 0.005f,
-                        // 只放档名不放百分比：两三个字在等宽按钮里才能居中，
-                        // 具体数值看右侧输入框
-                        label = ScheduleSettingsManager.WIDGET_FONT_SNAP_LABELS[index],
-                        onClick = {
-                            current = snap
-                            percentText = percentOf(snap).toString()
-                            manager.widgetFontScale = snap
-                            refreshWidgets(context)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+            val presets = ScheduleSettingsManager.WIDGET_FONT_SNAPS
+            SettingsPresets(
+                labels = ScheduleSettingsManager.WIDGET_FONT_SNAP_LABELS,
+                selectedIndex = presets.indexOfFirst { abs(current - it) < 0.005f },
+                onSelect = {
+                    current = presets[it]
+                    percentText = percentOf(current).toString()
+                    commitAndRefresh()
                 }
-            }
+            )
 
             Spacer(Modifier.height(12.dp))
 
@@ -244,36 +196,6 @@ private fun refreshWidgets(context: android.content.Context) {
         context.sendBroadcast(
             android.content.Intent(context, ScheduleDayWidget::class.java)
                 .setAction(ScheduleDayWidget.ACTION_DAY_TODAY)
-        )
-    }
-}
-
-/** 五档吸附按钮，与「字体大小」弹窗同款。 */
-@Composable
-private fun WidgetFontChip(
-    selected: Boolean,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .height(32.dp)
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                RoundedCornerShape(9.dp)
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
         )
     }
 }

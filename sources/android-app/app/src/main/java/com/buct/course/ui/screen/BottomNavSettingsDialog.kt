@@ -15,9 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,6 +30,8 @@ import com.buct.course.BottomNavItem
 import com.buct.course.manager.BottomNavPreferences
 import com.buct.course.manager.StartupPage
 import com.buct.course.ui.system.SystemDialog
+import com.buct.course.ui.system.SystemIconButton
+import com.buct.course.ui.system.LiquidSwitch
 import com.buct.course.ui.system.SystemPrimaryButton
 import com.buct.course.ui.system.SystemSecondaryButton
 
@@ -59,6 +59,7 @@ fun BottomNavSettingsDialog(onDismiss: () -> Unit) {
     val hidden = remember(revision) { BottomNavPreferences.hidden() }
 
     SystemDialog(
+        glassButtons = true,
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -105,7 +106,7 @@ fun BottomNavSettingsDialog(onDismiss: () -> Unit) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp),
+                        .heightIn(min = 52.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -123,33 +124,27 @@ fun BottomNavSettingsDialog(onDismiss: () -> Unit) {
                         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(
+                    SystemIconButton(
+                        icon = Icons.Default.KeyboardArrowUp,
+                        contentDescription = "上移",
                         onClick = { BottomNavPreferences.move(page, -1) },
                         enabled = index > 0
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowUp,
-                            contentDescription = "上移",
-                            tint = if (index > 0) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                        )
-                    }
-                    IconButton(
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    SystemIconButton(
+                        icon = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "下移",
                         onClick = { BottomNavPreferences.move(page, 1) },
                         enabled = index < order.lastIndex
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "下移",
-                            tint = if (index < order.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    androidx.compose.runtime.key(page) {
+                        LiquidSwitch(
+                            checked = visible || isSettings,
+                            onCheckedChange = { BottomNavPreferences.setVisible(page, it) },
+                            enabled = !isSettings
                         )
                     }
-                    Switch(
-                        checked = visible || isSettings,
-                        onCheckedChange = { BottomNavPreferences.setVisible(page, it) },
-                        enabled = !isSettings
-                    )
                 }
             }
 

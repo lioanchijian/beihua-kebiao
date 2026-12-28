@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -29,6 +30,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
@@ -84,8 +90,12 @@ fun LiquidSlider(
     trackBrush: Brush,
     backdrop: Backdrop? = LocalControlBackdrop.current,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    onValueChangeFinished: (() -> Unit)? = null
 ) {
+    val currentValue by rememberUpdatedState(value)
+    val change by rememberUpdatedState(onValueChange)
+    val finish by rememberUpdatedState(onValueChangeFinished)
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val span = valueRange.endInclusive - valueRange.start
     val visibilityThreshold = if (span > 0f) span / 400f else 0.001f
@@ -117,7 +127,7 @@ fun LiquidSlider(
         dampedDragAnimation.setReducedMotion(accessibility.reduceMotion, value())
     }
     LaunchedEffect(dampedDragAnimation) {
-        snapshotFlow { value() }
+        snapshotFlow { currentValue() }
             .collectLatest { current ->
                 if (!isDragging && dampedDragAnimation.targetValue != current) {
                     dampedDragAnimation.animateToValue(current)
@@ -158,40 +168,51 @@ fun LiquidSlider(
         modifier = modifier
             .fillMaxWidth()
             .height(36.dp)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(value().coerceIn(valueRange), valueRange)
+                if (!enabled) disabled() else setProgress { requested ->
+                    val target = requested.coerceIn(valueRange)
+                    if (target == value()) return@setProgress false
+                    change(target)
+                    finish?.invoke()
+                    true
+                }
+            }
             .onSizeChanged { widthPx = it.width }
             .glassLensAnchor(sliderLensAnchor)
             .then(
                 if (enabled) {
-                    Modifier.pointerInput(widthPx, valueRange, isLtr) {
-                        if (widthPx <= 0) return@pointerInput
-                        // 可行程是「总宽 - thumb 宽」，thumb 才不会探出轨道两端
-                        val thumbPx = 40.dp.toPx()
-                        val travel = (widthPx - thumbPx).coerceAtLeast(1f)
-                        fun valueAt(x: Float): Float {
-                            val fraction = ((x - thumbPx / 2f) / travel).fastCoerceIn(0f, 1f)
-                            val along = if (isLtr) fraction else 1f - fraction
-                            return (valueRange.start + span * along)
-                                .fastCoerceIn(valueRange.start, valueRange.endInclusive)
-                        }
+                    Modifier.pointerInput(valueRange, isLtr) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            // 实时预览字号会改变相邻文字的宽度。按下时锁定本次行程，
+                            // 避免轨道重新测量取消手势，导致松手时无法保存。
+                            val thumbPx = 40.dp.toPx()
+                            val travel = (size.width - thumbPx).coerceAtLeast(1f)
+                            fun valueAt(x: Float): Float {
+                                val fraction = ((x - thumbPx / 2f) / travel).fastCoerceIn(0f, 1f)
+                                val along = if (isLtr) fraction else 1f - fraction
+                                return (valueRange.start + span * along)
+                                    .fastCoerceIn(valueRange.start, valueRange.endInclusive)
+                            }
                             isDragging = true
                             try {
                                 dampedDragAnimation.press(down.uptimeMillis)
                                 val initial = valueAt(down.position.x)
                                 dampedDragAnimation.updateValue(initial, down.uptimeMillis)
-                                onValueChange(initial)
+                                change(initial)
                                 // 值一变环境背景就可能整张变（蒙版/模糊滑块改的
                                 // 就是壁纸本身），底图要跟着重拍。限频在
                                 // GlassLensFreshness 里。
                                 lensFreshness?.onScroll()
-                                drag(down.id) { change ->
-                                    val target = valueAt(change.position.x)
-                                    dampedDragAnimation.updateValue(target, change.uptimeMillis)
-                                    onValueChange(target)
+                                val completed = drag(down.id) { pointer ->
+                                    val target = valueAt(pointer.position.x)
+                                    dampedDragAnimation.updateValue(target, pointer.uptimeMillis)
+                                    change(target)
                                     lensFreshness?.onScroll()
-                                    change.consume()
+                                    pointer.consume()
                                 }
+                                if (completed) finish?.invoke()
                             } finally {
                                 dampedDragAnimation.release()
                                 isDragging = false

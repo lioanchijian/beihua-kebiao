@@ -1,10 +1,10 @@
 {
-  "versionCode": 115,
-  "versionName": "1.0.9.25",
-  "releaseNotes": "修复 App 内检查更新误读旧版清单、1.0.9.24/1.0.9.25 提示已是最新的问题（同版本修复包）；包含校历自动切换学期、校园网原生登录、成绩加权同排与公告等更新。",
+  "versionCode": 116,
+  "versionName": "1.0.9.26",
+  "releaseNotes": "修复切换账号时不同学号显示同一姓名的问题，并按本机绑定记录纠正旧信息。\n本科选课支持分类、搜索、筛选和展开教学班，刷新后保留当前分类。\n优化设置与选课页的滑动和大字号显示，修复部分版本检查更新误报。\n如果当前是 1.0.9.18 或更早版本，请先到 buctkb.cn/#download 安装 1.0.9.19 桥接包，再检查更新。无需卸载。",
   "downloadUrl": "https://buctkb.cn/download/beihua-kebiao-latest.apk",
   "forceUpdate": false,
-  "sha256": "3c07d616dd9d7a7f8bdc0ca92becd569881b30595377fda7a1073c07359059d7",
+  "sha256": "b96229e47c9baf8925c78e858a2dc004567cee0fd7887d15ddf6a1fee1a57e21",
   "downloadSources": [
     {
       "name": "官网",
@@ -12,11 +12,11 @@
     },
     {
       "name": "官网直链",
-      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.25.apk"
+      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.26.apk"
     },
     {
       "name": "备用官网",
-      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.25.apk"
+      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.26.apk"
     }
   ]
 }

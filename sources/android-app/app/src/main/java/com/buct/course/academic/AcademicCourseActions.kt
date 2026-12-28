@@ -7,8 +7,17 @@ import kotlinx.coroutines.ensureActive
 fun Course.academicSelectionKey(): String = listOf(completeParams["academic_scope_id"].orEmpty(),
     completeParams["academic_course_id"].orEmpty().ifBlank { courseId.orEmpty() }, classId.orEmpty()).joinToString("|") { "${it.length}:$it" }
 
-fun Course.catalogSelectionKey(): String = if (completeParams["academic_system"].isNullOrBlank()) classId.orEmpty() else academicSelectionKey()
-fun Course.catalogGroupKey(): String = if (completeParams["academic_system"].isNullOrBlank()) courseId.orEmpty()
+fun Course.catalogSelectionKey(): String = when {
+    !completeParams["academic_system"].isNullOrBlank() -> academicSelectionKey()
+    // 同一个教学班号可以出现在不同分类中。详情副本沿用原行 UUID。
+    !catalogTabName.isNullOrBlank() || !_xkkz_id.isNullOrBlank() -> getUuid()
+    else -> classId.orEmpty()
+}
+fun Course.catalogGroupKey(): String = if (completeParams["academic_system"].isNullOrBlank()) {
+    if (_xkkz_id.isNullOrBlank() && kklxdm.isNullOrBlank()) courseId.orEmpty()
+    else listOf(_xkkz_id.orEmpty(), kklxdm.orEmpty(), njdm_id.orEmpty(), zyh_id.orEmpty(), courseId.orEmpty(), name.orEmpty())
+        .joinToString("|") { "${it.length}:$it" }
+}
     else listOf(completeParams["academic_scope_id"].orEmpty(), courseId.orEmpty(), name.orEmpty()).joinToString("|") { "${it.length}:$it" }
 
 data class AcademicCourseFilter(

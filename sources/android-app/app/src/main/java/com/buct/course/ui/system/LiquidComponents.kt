@@ -437,8 +437,9 @@ fun LiquidSwitch(
     val latestChecked by androidx.compose.runtime.rememberUpdatedState(checked)
     val latestOnCheckedChange by androidx.compose.runtime.rememberUpdatedState(onCheckedChange)
     var didDrag by remember { mutableStateOf(false) }
+    var releaseRevision by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var fraction by remember { mutableFloatStateOf(if (checked) 1f else 0f) }
-    val dragAnimation = remember(animationScope) {
+    val dragAnimation = remember(animationScope, dragWidth, isLtr, enabled) {
         DampedDragAnimation(
             animationScope = animationScope,
             initialValue = fraction,
@@ -456,7 +457,9 @@ fun LiquidSwitch(
                     if (latestChecked) 0f else 1f
                 }
                 updateValue(fraction)
-                latestOnCheckedChange(fraction == 1f)
+                if ((fraction == 1f) != latestChecked) latestOnCheckedChange(fraction == 1f)
+                // 通知权限未授予时，业务层可能维持原值。松手后始终以受控状态为准。
+                releaseRevision++
             },
             onDrag = { _, dragAmount ->
                 if (!enabled) return@DampedDragAnimation
@@ -480,7 +483,7 @@ fun LiquidSwitch(
     // value 只允许一条驱动路径：手势内走 updateValue（直接操纵），
     // 外部 checked 变化走 animateToValue（带按压释放）。两者若并发对同一个
     // Animatable 发起 animateTo，先发起的会被抢占并连锁取消释放动画。
-    LaunchedEffect(checked) {
+    LaunchedEffect(checked, releaseRevision, dragAnimation) {
         val target = if (checked) 1f else 0f
         if (target != fraction) {
             fraction = target
@@ -595,6 +598,7 @@ fun LiquidSwitch(
             .width(64.dp)
             .height(48.dp)
             .glassLensAnchor(switchLensAnchor)
+            .then(if (enabled) dragAnimation.modifier else Modifier)
             .semantics {
                 role = Role.Switch
                 stateDescription = if (checked) "已开启" else "已关闭"
@@ -640,7 +644,6 @@ fun LiquidSwitch(
                     lerp(-padding, -(padding + dragWidth), dragAnimation.value)
                 }
             }
-            .then(if (enabled) dragAnimation.modifier else Modifier)
 
         if (thumbBackdrop != null) {
             Box(

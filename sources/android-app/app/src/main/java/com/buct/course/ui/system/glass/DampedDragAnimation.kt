@@ -99,14 +99,16 @@ class DampedDragAnimation(
         }
     }
 
-    val modifier: Modifier = Modifier.pointerInput(Unit) {
+    val modifier: Modifier = Modifier.pointerInput(this) {
         inspectDragGestures(
             onDragStart = { down ->
                 gestureStartValue = targetValue
                 press(down.uptimeMillis)
                 onDragStarted(down.position)
             },
-            onDragEnd = {
+            onDragEnd = { up ->
+                // 开关本身已经处理点击，行级 toggleable 不应再切换一次。
+                up.consume()
                 onDragStopped()
                 release()
             },

@@ -68,17 +68,12 @@ cd sources/android-app
 app\build\outputs\apk\release\app-release.apk
 ```
 
-## 网站部署
+## 官网与检查更新
 
-网站根目录是 `website/`，包含：
-
-- `index.html`
-- `privacy.html`
-- `version.json`
-- `assets/`
-- `download/beihua-kebiao-latest.apk`
-
-把 `website/` 内容同步到服务器 `/var/www/beihua` 即可。
+- [官网下载](https://buctkb.cn/#download)提供当前正式版和 1.0.9.19 桥接包。使用 1.0.9.18 或更早版本的同学，请先覆盖安装桥接包，再在设置中检查更新。无需卸载。
+- 1.0.9.19 及以上版本（含 1.0.9.25 首发包和官网修正版）均可在设置中检查更新并直接升级至 1.0.9.26。
+- `website/version-latest.json` 是正式清单。公网 `/version.json` 和 `/version-latest.json` 统一由 Nginx 提供这份清单。磁盘上的 `website/version.json` 只用于 `/version-legacy.json`，保留 1.0.9.19。
+- 发布前请读[事故复盘](docs/1.0.9.25-发布记录.md)和[部署检查单](server/update/README.md)。保留兼容路由、历史安装包和公告，按文件部署，核验各下载源的 SHA-256。
 
 ## 匿名统计
 
@@ -88,9 +83,9 @@ app\build\outputs\apk\release\app-release.apk
 
 ## 当前版本
 
-- App：`1.0.9.25 (115)`
+- App：`1.0.9.26 (116)`
 - 签名：`1.0.9.19` 为旧 debug 证书桥接版；`1.0.9.20` 起为正式 release 证书（v3 lineage 轮换）
-- 网站：`1.0.9.25`
+- 网站：`1.0.9.26`
 - 统计接口：`https://buctkb.cn/api/stats/ping`
 
 ## 开源协议

@@ -11,6 +11,7 @@ import com.buct.course.schedule.ScheduleJson
 import com.buct.course.toolbox.ToolboxPreviewRefresher
 import com.buct.course.toolbox.finance.FinanceClient
 import com.buct.course.ui.route.GradesLogic
+import com.buct.course.utils.CourseParser
 import com.buct.course.utils.SessionRepair
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -69,6 +70,34 @@ class BuctLiveReadOnlyTest {
         report("grades readable")
         val portal = SidSessionVault.current(context)?.readCookies().orEmpty()
         "CAS session present=" + portal.contains("SOURCEID_TGC=")
+    }
+
+    /** 每个本科分类只读取首页和一个课程组，不调用选课、退课或队列。 */
+    @Test fun courseDetails() = checkRead("courseDetails") {
+        val query = BuctCourseQueries(school, user.sessionState.token)
+        val html = query.index()
+        val index = CourseParser.parseCourseParams(html)
+        val tabs = BuctCourseCatalog.tabs(html, index)
+        check(tabs.isNotEmpty())
+        var checked = 0
+        for ((position, tab) in tabs.withIndex()) {
+            val display = query.display(index, tab)
+            val rows = query.page(index, tab, display, 1, 10)
+            check(rows.all { tab.matches(it) && it.catalogTabName == tab.title })
+            report("details tab=$position firstPage=${rows.size}")
+            val sample = rows.firstOrNull() ?: continue
+            val group = rows.filter { it.courseId == sample.courseId }
+            val classes = query.details(index, tab, group)
+            check(classes.isNotEmpty() && classes.all { tab.matches(it) && it.catalogTabName == tab.title })
+            val first = classes.first()
+            val readable = listOf(first.teacher, first.time, first.location).count { !it.isNullOrBlank() && it != "--" }
+            report("details tab=$position classes=${classes.size}/${group.size} fields=$readable " +
+                "rooms=${first.location.lines().size} capacity=${first.capacity > 0} viewOnly=${first.viewOnlyReason() != null}")
+            checked++
+        }
+        check(checked > 0) { "当前未公布可查询课程" }
+        report("school categories match=" + (tabs.map { it.title } == listOf("主修课程", "素质教育课", "网络课程")))
+        "readable=$checked tabs=${tabs.size}"
     }
 
     @Test fun classrooms() = checkRead("classrooms") {

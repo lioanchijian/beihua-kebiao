@@ -29,14 +29,10 @@ class UpdateManager(private val context: Context) {
     companion object {
         private const val TAG = "UpdateManager"
         
-        // 更新清单：域名优先，IP 作为备用（新旧服务器都保留）
-        // 只保留 HTTPS 源：明文 HTTP 会被中间人替换成恶意 version.json，
-        // 一旦配合自动下载安装就是远程代码执行。IP 直连源已移除。
-        // downloadUrlIp（明文 HTTP）已移除，只保留 HTTPS 源。
-        //
-        // 1.0.9.19 起先读 version-latest.json：老版本（<=1.0.9.18）仍读 version.json，
-        // 服务器把 version.json 固定指向 1.0.9.19 签名迁移桥接包；桥接版才能继续读
-        // version-latest.json 拿到后续正式签名版。旧路径放在最后只作兜底，正常不会用到。
+        // 只用主备官网 HTTPS。优先正式清单，保留旧路径兼容已发版本。
+        // 1.0.9.22～24 和首发 1.0.9.25 只查 /version.json。公网新旧地址均须返回正式清单。
+        // 磁盘 version.json 仍是 1.0.9.19 桥接清单，仅由 /version-legacy.json 提供。
+        // 合并或回退后请用已发布的 APK 验证，见 server/update/README.md。
         internal val VERSION_URLS = listOf(
             "https://buctkb.cn/version-latest.json",
             "https://www.buctkb.cn/version-latest.json",

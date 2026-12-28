@@ -4,12 +4,10 @@ import com.buct.course.ui.theme.moduleEntrance
 
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.testTag
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,7 +63,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.buct.course.ui.system.InsetGroupedRow
 import com.buct.course.ui.system.InsetGroupedSection
+import com.buct.course.ui.system.LiquidButton
 import com.buct.course.ui.system.LiquidSwitch
+import com.buct.course.ui.theme.NeuPrimary
 import com.buct.course.ui.system.PagePadding
 import com.buct.course.ui.system.SectionSpacing
 import com.buct.course.ui.system.SystemCard
@@ -453,27 +453,42 @@ private fun SettingsHeader(
                 )
             }
             if (quotaInfo.isNotBlank()) {
-                Box(modifier = Modifier.clickable(onClick = onQuotaClick)) {
-                    SystemStatusBadge(
-                        text = if (isSuper) "无限制" else "配额 $quotaInfo",
-                        tone = if (isSuper) SystemTone.Info else SystemTone.Neutral
-                    )
-                }
+                SettingsActionButton(
+                    text = if (isSuper) "无限制" else "配额 $quotaInfo",
+                    onClick = onQuotaClick
+                )
             }
             if (canRefreshCookie) {
-                Box(
-                    modifier = Modifier.clickable(
-                        enabled = !isRefreshingCookie,
-                        onClick = onRefreshCookieClick
-                    )
-                ) {
-                    SystemStatusBadge(
-                        text = if (isRefreshingCookie) "更新中" else "更新 Cookie",
-                        tone = SystemTone.Info
-                    )
-                }
+                SettingsActionButton(
+                    text = if (isRefreshingCookie) "更新中" else "更新 Cookie",
+                    enabled = !isRefreshingCookie,
+                    onClick = onRefreshCookieClick
+                )
             }
         }
+    }
+}
+
+/** 账号卡和设置页共用的小尺寸玻璃操作按钮。 */
+@Composable
+internal fun SettingsActionButton(
+    text: String,
+    tint: Color = NeuPrimary,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    LiquidButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentColor = tint,
+        minHeight = 36.dp,
+        horizontalPadding = 10.dp
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -513,30 +528,29 @@ internal fun SyncSettingsRows(
     alerts: Boolean,
     changeAlerts: (Boolean) -> Unit
 ) {
-    @Composable fun indicator(checked: Boolean) {
-        Switch(
-            checked = checked,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF28AD58), checkedThumbColor = Color.White)
-        )
-    }
     InsetGroupedRow(
         modifier = Modifier.testTag("sync-setting").toggleable(online, role = Role.Switch, onValueChange = changeOnline),
         icon = Icons.Outlined.SystemUpdate,
         iconTint = if (online) Color(0xFF34C759) else Color(0xFF8E8E93),
         title = "在线同步",
+        subtitleMaxLines = Int.MAX_VALUE,
         subtitle = if (online) "打开课表和成绩时自动更新，保留自定义课程"
             else "仅使用本地数据，开启后可同步教务数据",
-        trailing = { indicator(online) }
+        trailing = {
+            Box(Modifier.clearAndSetSemantics {}) { LiquidSwitch(online, changeOnline) }
+        }
     )
     InsetGroupedRow(
         modifier = Modifier.testTag("alerts-setting").toggleable(alerts, role = Role.Switch, onValueChange = changeAlerts),
         icon = Icons.Outlined.Assignment,
         iconTint = Color(0xFF3976E6),
         title = "新成绩提醒",
+        subtitleMaxLines = Int.MAX_VALUE,
         subtitle = if (!online) "在线同步关闭时暂停检查"
             else "首次同步不提醒，之后约每 30 分钟检查一次。点击通知查看成绩",
         showDivider = false,
-        trailing = { indicator(alerts) }
+        trailing = {
+            Box(Modifier.clearAndSetSemantics {}) { LiquidSwitch(alerts, changeAlerts) }
+        }
     )
 }

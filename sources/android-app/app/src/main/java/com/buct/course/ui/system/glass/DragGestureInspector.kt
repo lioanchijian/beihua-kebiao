@@ -11,6 +11,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.util.fastFirstOrNull
+import kotlin.math.abs
 
 suspend fun PointerInputScope.inspectDragGestures(
     onDragStart: (down: PointerInputChange) -> Unit = {},
@@ -27,22 +28,23 @@ suspend fun PointerInputScope.inspectDragGestures(
         onDrag(initialDown, Offset.Zero)
 
         val dragThreshold = viewConfiguration.touchSlop
-        var dragDistance = 0f
+        var distance = Offset.Zero
         var dragging = false
 
         val upEvent = drag(
             pointerId = initialDown.id,
             onDrag = { change ->
-                val moveDist = change.positionChange().getDistance()
-                dragDistance += moveDist
-                if (!dragging && dragDistance > dragThreshold) {
-                    dragging = true
+                // 消费后 positionChange() 会返回零。先取位移，并在跨过阈值时补上起始段。
+                val delta = change.positionChange()
+                distance += delta
+                if (!dragging) {
+                    if (abs(distance.y) > dragThreshold && abs(distance.y) > abs(distance.x)) return@drag false
+                    if (abs(distance.x) <= dragThreshold) return@drag true
                 }
-                if (dragging) {
-                    // Consume only after exceeding slop — small moves pass through for click
-                    change.consume()
-                }
-                onDrag(change, change.positionChange())
+                change.consume()
+                onDrag(change, if (dragging) delta else distance)
+                dragging = true
+                true
             }
         )
         if (upEvent == null) {
@@ -59,7 +61,7 @@ suspend fun PointerInputScope.inspectDragGestures(
 
 private suspend inline fun AwaitPointerEventScope.drag(
     pointerId: PointerId,
-    onDrag: (PointerInputChange) -> Unit
+    onDrag: (PointerInputChange) -> Boolean
 ): PointerInputChange? {
     val isPointerUp = currentEvent.changes.fastFirstOrNull { it.id == pointerId }?.pressed != true
     if (isPointerUp) return null
@@ -68,7 +70,7 @@ private suspend inline fun AwaitPointerEventScope.drag(
         val change = awaitDragOrUp(pointer) ?: return null
         if (change.isConsumed) return null
         if (change.changedToUpIgnoreConsumed()) return change
-        onDrag(change)
+        if (!onDrag(change)) return null
         pointer = change.id
     }
 }

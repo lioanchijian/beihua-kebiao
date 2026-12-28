@@ -140,6 +140,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.buct.course.ui.system.glass.LocalGlassLensAnchor
+import com.buct.course.ui.system.glass.rememberGlassLensRegion
 import com.buct.course.ui.system.glass.LocalGlassLensModalAnchor
 import com.buct.course.ui.system.glass.drawBackdropSource
 import com.buct.course.ui.system.glass.glassLensAnchor
@@ -151,6 +152,9 @@ import kotlinx.coroutines.delay
 val PagePadding = 20.dp
 val SectionSpacing = 20.dp
 val CardPadding = 16.dp
+
+// 设置页沿用液态玻璃按钮。其余页面维持原有按钮材质。
+internal val LocalGlassDialogButtons = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 // ═══════════════════════════════════════════════════════════
 // 新拟态阴影 Modifier
@@ -715,12 +719,11 @@ fun SystemPrimaryButton(
     enabled: Boolean = true,
     leadingIcon: (@Composable () -> Unit)? = null
 ) {
-    // iOS filled button：不透明实色胶囊。按压回缩与灰罩由全局 GlassPressIndication 统一提供。
     LiquidButton(
         onClick = onClick,
         modifier = modifier.height(52.dp),
         enabled = enabled,
-        style = LiquidButtonStyle.SolidTinted,
+        style = if (LocalGlassDialogButtons.current) LiquidButtonStyle.Tinted else LiquidButtonStyle.SolidTinted,
         tint = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
         shape = Capsule()
@@ -743,12 +746,11 @@ fun SystemSecondaryButton(
     leadingIcon: (@Composable () -> Unit)? = null
 ) {
     val appearance = LocalWallpaperAppearanceColors.current
-    // iOS gray-fill：不透明浅灰胶囊，文字用 onSurface 实色，保证任何底色上都清晰。
     LiquidButton(
         onClick = onClick,
         modifier = modifier.height(52.dp),
         enabled = enabled,
-        style = LiquidButtonStyle.SolidSurface,
+        style = if (LocalGlassDialogButtons.current) LiquidButtonStyle.Surface else LiquidButtonStyle.SolidSurface,
         contentColor = appearance.onSurface,
         shape = Capsule()
     ) {
@@ -773,7 +775,7 @@ fun SystemDestructiveButton(
         onClick = onClick,
         modifier = modifier.height(52.dp),
         enabled = enabled,
-        style = LiquidButtonStyle.SolidTinted,
+        style = if (LocalGlassDialogButtons.current) LiquidButtonStyle.Tinted else LiquidButtonStyle.SolidTinted,
         tint = MaterialTheme.colorScheme.error,
         contentColor = MaterialTheme.colorScheme.onError,
         shape = Capsule()
@@ -1040,6 +1042,7 @@ fun SystemDialog(
     icon: @Composable (() -> Unit)? = null,
     title: @Composable (() -> Unit)? = null,
     presentation: DialogPresentation = DialogPresentation.Center,
+    glassButtons: Boolean = LocalGlassDialogButtons.current,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val dialogHost = LocalDialogHost.current
@@ -1048,6 +1051,7 @@ fun SystemDialog(
         SystemDialogContent(
             backdrop = backdrop,
             useVisualEffects = useVisualEffects,
+            glassButtons = glassButtons,
             confirmButton = confirmButton,
             dismissButton = dismissButton,
             icon = icon,
@@ -1099,6 +1103,7 @@ fun SystemDialog(
 private fun SystemDialogContent(
     backdrop: Backdrop?,
     useVisualEffects: Boolean,
+    glassButtons: Boolean,
     confirmButton: @Composable (() -> Unit)?,
     dismissButton: @Composable (() -> Unit)?,
     icon: @Composable (() -> Unit)?,
@@ -1139,18 +1144,14 @@ private fun SystemDialogContent(
     // vibrancy → blur → lens，lens 采的是已经模糊过的像素，而那层模糊只能烤进
     // 底图（见 LocalGlassLensModalAnchor）。
     //
-    // 卡片**里面**没有再建区域：弹窗内的按钮一律是 SolidSurface / SolidTinted
-    // （见 SystemPrimaryButton，实色是刻意的，"避免玻璃叠玻璃发糊"），
-    // 它们的 glassBackdrop 为 null，压根不折射；`glassChip` 也只有 alpha + 描边。
-    // 所以那份区域会是一张没人读的全屏快照（8MB + 每次开弹窗约 5ms）。
-    //
-    // 将来若真往弹窗里放会折射的控件：它采样的是 `combined(页面, 卡片自己)`，
-    // 得在这里建一份区域、底图重建那个组合、取景框挂在卡片这个 Box 上
-    // （卡片有 20~24dp 内边距，比控件大一圈，边缘位移采样不会跑出底图），
-    // 再用 `LocalGlassLensAnchor provides` 覆盖掉全局那份 —— 全局那份只有壁纸，
-    // 直接拿来会让控件折射出"卡片不存在"的画面。
+    // 仅玻璃按钮需要卡片内的局部底图。采样页面和卡片本身，排除按钮所在的内容层。
     val dialogDensity = LocalDensity.current
     val panelLensAnchor = LocalGlassLensModalAnchor.current
+    val buttonLensAnchor = if (glassButtons && nestedControlBackdrop != null) {
+        rememberGlassLensRegion("dialog-actions", isLightTheme, dialogDensity) {
+            drawBackdropSource(nestedControlBackdrop, dialogDensity, it)
+        }
+    } else null
 
     // 320dp 是设计宽度；窄屏上按屏宽收，两侧至少留 20dp，不顶满边缘。
     val screen = rememberScreenMetrics()
@@ -1165,6 +1166,7 @@ private fun SystemDialogContent(
         modifier = Modifier
             .width(dialogWidth)
             .wallpaperRegion(regionState)
+            .glassLensAnchor(buttonLensAnchor)
     ) {
         if (glassBackdrop != null) {
             Box(
@@ -1245,7 +1247,11 @@ private fun SystemDialogContent(
             )
         }
 
-        CompositionLocalProvider(LocalControlBackdrop provides nestedControlBackdrop) {
+        CompositionLocalProvider(
+            LocalControlBackdrop provides nestedControlBackdrop,
+            LocalGlassDialogButtons provides (glassButtons && nestedControlBackdrop != null),
+            LocalGlassLensAnchor provides (buttonLensAnchor ?: LocalGlassLensAnchor.current)
+        ) {
         ProvideWallpaperAppearance(appearance) {
             Column(
                 modifier = Modifier.padding(
