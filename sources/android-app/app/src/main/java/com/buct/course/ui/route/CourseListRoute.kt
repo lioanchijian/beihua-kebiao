@@ -20,6 +20,10 @@ import com.buct.course.academic.catalogGroupKey
 import com.buct.course.academic.catalogSelectionKey
 import com.buct.course.manager.CourseCacheManager
 import com.buct.course.manager.SmartSelector
+import com.buct.course.manager.TrackedCourse
+import com.buct.course.manager.isFullClass
+import com.buct.course.academic.AcademicGrabRuntimeStore
+import com.buct.course.academic.AcademicGrabScheduler
 import com.buct.course.manager.UserManager
 import com.buct.course.model.Course
 import com.buct.course.model.SchoolConfig
@@ -214,7 +218,7 @@ private fun loadFilterCategoriesFromRuntimeSource(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CourseListRoute() {
+fun CourseListRoute(onOpenWorkbench: (() -> Unit)? = null) {
     val academicSchool = UserManager.getInstance().currentSchool
     if (!UserManager.getInstance().isDemoMode && academicSchool != null && com.buct.course.academic.AcademicGatewayFactory.supports(academicSchool)) {
         AcademicCourseListRoute(academicSchool)
@@ -223,16 +227,83 @@ fun CourseListRoute() {
     val session by UserManager.getInstance().sessionState.state.collectAsState()
     // 续期会重建整个工具箱子页面。账号级页面状态只保留分类名，不能保留旧轮次参数。
     val category = com.buct.course.ui.system.rememberPageData<String?>("buct.courses.category") { null }
-    key(session.token) { BuctCourseListRoute(session.token, category) }
+    key(session.token) { BuctCourseListRoute(session.token, category, onOpenWorkbench) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BuctCourseListRoute(boundSession: SessionToken, category: MutableState<String?>) {
+private fun BuctCourseListRoute(boundSession: SessionToken, category: MutableState<String?>, onOpenWorkbench: (() -> Unit)?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isDemoMode = remember { UserManager.getInstance().isDemoMode }
     val routeAccountKey = boundSession.accountStorageKey
+    var tracked by remember {
+        mutableStateOf(if (isDemoMode) DemoData.trackedCourse else TrackedCourse.current())
+    }
+    var replacing by remember { mutableStateOf<TrackedCourse?>(null) }
+    val grabPrefs = remember { context.getSharedPreferences("grab_pro_prefs", Context.MODE_PRIVATE) }
+
+    val scheduler = remember { AcademicGrabScheduler(context) }
+    fun taskLocked() = !isDemoMode && (AcademicGrabRuntimeStore.get(routeAccountKey).running ||
+        scheduler.isScheduled(routeAccountKey))
+
+    fun showTracking() {
+        if (!isDemoMode && !taskLocked() && UserManager.getInstance().sessionState.isCurrent(boundSession)) {
+            grabPrefs.edit().putBoolean("fuzzy_match_mode_$routeAccountKey", true).apply()
+        }
+        onOpenWorkbench?.invoke()
+    }
+
+    fun canEditTask(): Boolean {
+        if (!UserManager.getInstance().sessionState.isCurrent(boundSession)) return false
+        if (taskLocked()) {
+            GlassToaster.show("请先到工作台停止执行或取消定时任务")
+            return false
+        }
+        return true
+    }
+
+    fun saveTracking(target: TrackedCourse) {
+        if (!canEditTask()) return
+        if (isDemoMode) {
+            DemoData.trackedCourse = target
+        } else {
+            SmartSelector.getInstance().setFuzzyMatchTarget(target.id, target.name, target.round, target.category)
+            grabPrefs.edit().putBoolean("fuzzy_match_mode_$routeAccountKey", true).apply()
+        }
+        tracked = target
+        GlassToaster.show("已跟踪整门课，可在工作台启动监控")
+    }
+
+    fun track(target: TrackedCourse) {
+        if (target.id.isBlank()) {
+            GlassToaster.show("课程编号缺失，请刷新课程列表")
+            return
+        }
+        if (tracked?.let { it.id == target.id && it.round == target.round && it.category == target.category } == true) {
+            showTracking()
+            return
+        }
+        if (!canEditTask()) return
+        if (tracked != null) replacing = target else saveTracking(target)
+    }
+
+    replacing?.let { next ->
+        SystemDialog(
+            onDismissRequest = { replacing = null },
+            title = { Text("更换跟踪课程？", style = MaterialTheme.typography.titleLarge) },
+            confirmButton = {
+                SystemPrimaryButton(text = "更换", onClick = { replacing = null; saveTracking(next) },
+                    modifier = Modifier.fillMaxWidth())
+            },
+            dismissButton = {
+                SystemSecondaryButton(text = "取消", onClick = { replacing = null }, modifier = Modifier.fillMaxWidth())
+            }
+        ) {
+            Text("当前跟踪「${tracked?.name}」。更换后将跟踪「${next.name}」的所有教学班，已添加的教学班队列会保留。")
+        }
+    }
+
     val requests = remember { com.buct.course.manager.SessionRequestGate(UserManager.getInstance().sessionState) }
     DisposableEffect(requests) { onDispose { requests.cancelAll() } }
     val restoredSnapshot = remember(routeAccountKey) {
@@ -917,13 +988,15 @@ private fun BuctCourseListRoute(boundSession: SessionToken, category: MutableSta
                         onFetchDetails = ::fetchDetailsForClasses,
                         onBatchSelect = { /* 处理在 Route 层的 FAB 中 */ },
                         isBatchSelecting = isBatchSelecting,
-                        onAddToQueue = { course ->
+                        onAddToQueue = add@ { course ->
+                            if (!canEditTask()) return@add
                             if (isDemoMode) {
                                 val added = DemoData.addToGrabQueue(course)
                                 GlassToaster.show(if (added) "已加入演示抢课队列：${course.name}" else "已经在演示队列中：${course.name}")
                             } else {
                                 val success = SmartSelector.getInstance().addToQueue(course)
                                 if (success) {
+                                grabPrefs.edit().putBoolean("fuzzy_match_mode_$routeAccountKey", false).apply()
                                 // 🔧 重置该课程在 UI 中的状态，防止显示之前的抢课结果
                                 try {
                                     val prefs = context.getSharedPreferences("grab_pro_prefs", Context.MODE_PRIVATE)
@@ -952,22 +1025,20 @@ private fun BuctCourseListRoute(boundSession: SessionToken, category: MutableSta
                             }
                             }
                         },
-                        onSetTargetCourse = { course ->
+                        onSetTargetCourse = target@ { course ->
+                            if (!canEditTask()) return@target
                             if (isDemoMode) {
                                 GlassToaster.show("演示目标课程：${course.name}")
                             } else {
                                 SmartSelector.getInstance().setTargetCourse(course)
+                                grabPrefs.edit().putBoolean("fuzzy_match_mode_$routeAccountKey", false).apply()
                                 GlassToaster.show("已设为目标课程：${course.name}")
                             }
                         },
-                        // 🔧 模糊匹配目标设置
+                        trackedCourse = tracked,
+                        onOpenWorkbench = if (onOpenWorkbench != null) ::showTracking else null,
                         onSetFuzzyMatchTarget = { courseId, courseName, xkkzId, kklxdm ->
-                            if (isDemoMode) {
-                                GlassToaster.show("演示捡漏目标：$courseName")
-                            } else {
-                                SmartSelector.getInstance().setFuzzyMatchTarget(courseId, courseName, xkkzId, kklxdm)
-                                GlassToaster.show("已设为监控目标：$courseName")
-                            }
+                            track(TrackedCourse(courseId, courseName, xkkzId, kklxdm))
                         },
                         isMultiSelectMode = isMultiSelectMode,
                         selectedClassIds = selectedClassIds,
@@ -1001,7 +1072,9 @@ private fun BuctCourseListRoute(boundSession: SessionToken, category: MutableSta
 
             selectedCourseForDetails?.let { course ->
                 val reason = course.viewOnlyReason()
-                val canSelect = !course.isSelected && reason == null
+                val full = !course.isSelected && course.isFullClass()
+                val alreadyTracked = tracked?.matches(course) == true
+                val canSelect = !course.isSelected && reason == null && !full
                 SystemDialog(
                     onDismissRequest = { selectedCourseForDetails = null },
                     title = {
@@ -1010,23 +1083,27 @@ private fun BuctCourseListRoute(boundSession: SessionToken, category: MutableSta
                     confirmButton = {
                         SystemPrimaryButton(
                             text = when {
+                                full && !alreadyTracked -> "跟踪整门课"
+                                full && onOpenWorkbench != null -> "去工作台"
                                 !canSelect -> "关闭"
                                 isDemoMode -> "立即抢课"
                                 else -> "确认选课"
                             },
                             onClick = {
                                 selectedCourseForDetails = null
-                                if (canSelect) performSelection(course)
+                                if (full) {
+                                    track(TrackedCourse(course.courseId, course.name, course._xkkz_id, course.kklxdm))
+                                } else if (canSelect) performSelection(course)
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
                     },
-                    dismissButton = if (!canSelect) null else ({
+                    dismissButton = if (!canSelect && !full) null else ({
                         SystemSecondaryButton(
-                            text = if (isDemoMode) "加入队列" else "取消",
+                            text = if (isDemoMode && canSelect) "加入队列" else "取消",
                             onClick = {
                                 selectedCourseForDetails = null
-                                if (isDemoMode) {
+                                if (isDemoMode && canSelect) {
                                     val added = DemoData.addToGrabQueue(course)
                                     GlassToaster.show(if (added) "已加入演示抢课队列" else "已经在演示队列中")
                                 }
@@ -1050,6 +1127,7 @@ private fun BuctCourseListRoute(boundSession: SessionToken, category: MutableSta
                                 Text("$label　$it")
                             }
                         }
+                        if (full) Text("本教学班已满。跟踪范围是本课程的所有教学班，需在工作台另行启动。")
                         course.selectionWindow()?.let { Text("选课时间\n$it") }
                         when {
                             course.isSelected -> Text("已选", fontWeight = FontWeight.SemiBold)

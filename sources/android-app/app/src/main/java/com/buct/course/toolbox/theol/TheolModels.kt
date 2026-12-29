@@ -7,7 +7,8 @@ data class TheolCourseInfo(
     val lid: String,
     val courseName: String,
     val type: String, // "homework" | "test" | "course"
-    val url: String
+    val url: String,
+    val teacher: String = ""
 )
 
 data class TheolHomeworkItem(
@@ -104,13 +105,6 @@ data class TheolResourcePage(
     val currentUrl: String,
     val folderTitle: String,
     val items: List<TheolResourceItem>
-)
-
-data class TheolSnapshot(
-    val homeworks: List<TheolHomeworkItem> = emptyList(),
-    val tests: List<TheolTestItem> = emptyList(),
-    val failedCourseCount: Int = 0,
-    val courses: List<TheolCourseInfo> = emptyList()
 )
 
 /** 被用户拉黑的北化在线课程（例如已退课但系统仍残留在待办列表中） */

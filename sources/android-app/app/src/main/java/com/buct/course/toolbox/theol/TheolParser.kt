@@ -26,9 +26,14 @@ import java.util.TimeZone
  * 改动解析逻辑时必须将 PARSER_VERSION + 1。
  */
 object TheolParser {
-    const val PARSER_VERSION = 7
+    const val PARSER_VERSION = 10
     const val BASE_URL = "https://course.buct.edu.cn"
     private const val COURSE_HOME_PATH = "/meol/jpk/course/layout/newpage/index.jsp"
+    private const val COURSE_ENTRY_PATH = "/meol/homepage/course/course_index.jsp"
+
+    /** 使用学校目录的分发入口，让北化在线为各课程选择页面模板。 */
+    fun buildCourseHomeUrl(lid: String, baseUrl: String = BASE_URL): String =
+        "${baseUrl.trimEnd('/')}$COURSE_ENTRY_PATH?courseId=${URLEncoder.encode(lid.trim(), "UTF-8")}"
     private val COURSE_ONCLICK_ID_REGEX = Regex("""(?:courseId|lid)\s*=\s*(\d+)""")
 
     private val testStartRegex = Regex("""gotostart\('(\d+)'""")
@@ -76,8 +81,8 @@ object TheolParser {
         val seenHw = mutableSetOf<String>()
         val seenTest = mutableSetOf<String>()
 
-        for (a in doc.select("a[onclick]")) {
-            val onclick = a.attr("onclick")
+        for (a in doc.select("a[onclick], a[href]")) {
+            val onclick = (a.attr("onclick") + " " + a.attr("href")).replace("?", "&")
             if (onclick.contains("&t=hw")) {
                 extractPendingCourse(a, "homework", baseUrl)?.let {
                     if (seenHw.add(it.lid)) homeworks.add(it)
@@ -99,37 +104,52 @@ object TheolParser {
      */
     fun parseCatalogCourses(html: String, sourceUrl: String = BASE_URL): List<TheolCourseInfo> {
         val doc = Jsoup.parse(html, sourceUrl)
-        val courses = mutableListOf<TheolCourseInfo>()
-        val seen = mutableSetOf<String>()
-        val cleanBase = BASE_URL.trimEnd('/')
+        val courses = linkedMapOf<String, TheolCourseInfo>()
+        // 完整目录按课堂列出主讲教师。首页是多列课程卡片，不能按固定列号取相邻课程或发布人。
+        val teacherColumns = mutableMapOf<Element, Int>()
+        fun teacherFor(link: Element): String {
+            val row = link.closest("tr") ?: return ""
+            val table = row.closest("table") ?: return ""
+            val column = teacherColumns.getOrPut(table) {
+                table.select("th").firstOrNull {
+                    it.closest("table") === table &&
+                        it.text().filterNot(Char::isWhitespace).trimEnd('：', ':') in
+                        setOf("主讲教师", "任课教师", "授课教师", "教师姓名", "教师")
+                }?.elementSiblingIndex() ?: -1
+            }
+            val cell = row.children().getOrNull(column) ?: return ""
+            if (cell.tagName() != "td" || cell === link.closest("td")) return ""
+            return cell.text().trim().takeUnless { it in setOf("-", "--", "暂无", "未指定") }.orEmpty()
+        }
 
-        fun addCourse(lid: String, rawName: String) {
+        fun addCourse(lid: String, link: Element) {
             val cleanLid = lid.trim()
-            val name = rawName.trim()
+            val name = link.text().trim()
             if (cleanLid.isEmpty() || !cleanLid.all(Char::isDigit) || cleanLid.all { it == '0' }) return
-            if (name.isEmpty() || !seen.add(cleanLid)) return
-            courses.add(
-                TheolCourseInfo(
-                    lid = cleanLid,
-                    courseName = name,
-                    type = "homework",
-                    url = "$cleanBase$COURSE_HOME_PATH?courseId=$cleanLid"
-                )
+            if (name.isEmpty()) return
+            val old = courses[cleanLid]
+            if (old != null && old.teacher.isNotBlank()) return
+            courses[cleanLid] = TheolCourseInfo(
+                lid = cleanLid,
+                courseName = old?.courseName ?: name,
+                type = "homework",
+                url = buildCourseHomeUrl(cleanLid),
+                teacher = teacherFor(link)
             )
         }
 
-        for (a in doc.select("a[href]")) {
+        for (a in doc.select("a[href], a[onclick]")) {
             val resolved = resolveHttpUrl(a.attr("href"), sourceUrl)
             if (resolved.isNotEmpty()) {
                 val path = runCatching { URI(resolved).path }.getOrNull().orEmpty()
                 val isCourseLink = path.equals(COURSE_HOME_PATH, ignoreCase = true) ||
                     path.endsWith("/lesson/init_course.jsp", ignoreCase = true) ||
-                    path.endsWith("/homepage/course/course_index.jsp", ignoreCase = true)
+                    path.equals(COURSE_ENTRY_PATH, ignoreCase = true)
                 if (isCourseLink) {
                     val lid = extractPositiveIdParam(resolved, "lid")
                         .ifEmpty { extractPositiveIdParam(resolved, "courseId") }
                     if (lid.isNotEmpty()) {
-                        addCourse(lid, a.text())
+                        addCourse(lid, a)
                         continue
                     }
                 }
@@ -139,34 +159,54 @@ object TheolParser {
                 val match = COURSE_ONCLICK_ID_REGEX.find(onclick)
                 val lid = match?.groupValues?.getOrNull(1).orEmpty()
                 if (lid.isNotEmpty()) {
-                    addCourse(lid, a.text())
+                    addCourse(lid, a)
                 }
             }
         }
-        return courses
+        return courses.values.toList()
     }
 
-    /**
-     * 从课程主页 HTML 中精确定位“课程作业 / 作业提交”相关栏目链接，避免无意义遍历所有教学栏目。
-     */
-    fun extractHomeworkColumnUrls(courseHomeHtml: String, sourceUrl: String): List<String> {
-        val doc = Jsoup.parse(courseHomeHtml, sourceUrl)
-        val urls = LinkedHashSet<String>()
-        for (a in doc.select("a[href]")) {
-            val rawHref = a.attr("href").trim()
-            if (rawHref.isEmpty() || rawHref.startsWith("#") || rawHref.startsWith("javascript:", true)) continue
-            val text = a.text().trim()
-            val hrefLower = rawHref.lowercase(Locale.ROOT)
-            val isHwText = text.contains("作业") && !text.contains("测试")
-            val isHwHref = hrefLower.contains("hwtask")
-            if (!isHwText && !isHwHref) continue
-            val resolved = resolveHttpUrl(rawHref, sourceUrl)
-            if (resolved.isNotEmpty()) {
-                urls.add(resolved)
-                if (urls.size >= 3) break
+    /** 从课程栏目和分页控件取静态地址，脚本链接只提取引号内的地址，不执行脚本。 */
+    private val quotedLink = Regex("""['"]([^'"]+)['"]""")
+
+    fun extractHomeworkColumnUrls(courseHomeHtml: String, sourceUrl: String): List<String> =
+        homeworkPageLinks(Jsoup.parse(courseHomeHtml, sourceUrl), sourceUrl)
+
+    internal fun homeworkPageLinks(doc: Document, sourceUrl: String): List<String> {
+        val urls = linkedSetOf<String>()
+        for (a in doc.select("a[href], a[onclick]")) {
+            val label = a.text().trim() + a.attr("title")
+            val homework = "作业" in label && "测试" !in label
+            val href = a.attr("href")
+            val onclick = a.attr("onclick")
+            val raw = buildList {
+                add(href)
+                if (onclick.isNotBlank() || href.startsWith("javascript:", true)) {
+                    addAll(quotedLink.findAll("$onclick $href").map { it.groupValues[1] })
+                }
+            }
+            for (candidate in raw) {
+                if (!homework && !candidate.contains("hwtask", true) && !candidate.contains("pagingPage=", true)) continue
+                if ('/' !in candidate && '?' !in candidate && '.' !in candidate) continue
+                val url = resolveHttpUrl(candidate, sourceUrl)
+                if (isAllowedHomeworkUrl(url)) urls.add(url)
             }
         }
         return urls.toList()
+    }
+
+    // 抓取入口、脚本跳转和翻页共用同一组只读列表路径，不访问提交、批改等操作链接。
+    private val homeworkLists = setOf(
+        "/meol/jpk/course/course_column_preview_transfer.jsp",
+        "/meol/buildless/colUrlStuView.do",
+        "/meol/common/hw/student/hwtask.jsp",
+        "/meol/common/hw/student/hwtask_blended.jsp"
+    )
+
+    internal fun isAllowedHomeworkUrl(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", true) && uri.host.equals("course.buct.edu.cn", true) &&
+            uri.userInfo == null && (uri.port == -1 || uri.port == 443) && uri.rawPath in homeworkLists
     }
 
     /** 构造课程在线测验列表入口（MEOL 无独立的 test_start.jsp 页面，统一由列表页点击开始） */
@@ -180,17 +220,15 @@ object TheolParser {
 
     private fun extractPendingCourse(a: Element, expectedType: String, baseUrl: String): TheolCourseInfo? {
         val courseName = a.text().trim()
-        val onclick = a.attr("onclick")
-        if (!onclick.contains("lid=")) return null
-        val lid = onclick.substringAfter("lid=").substringBefore("&").substringBefore("'").substringBefore("\"").trim()
-        if (lid.isEmpty()) return null
+        val source = a.attr("onclick") + " " + a.attr("href")
+        val lid = COURSE_ONCLICK_ID_REGEX.find(source)?.groupValues?.get(1) ?: return null
+        if (lid.all { it == '0' }) return null
         if (courseName.contains("门课程") && courseName.contains("待提交")) return null
-        if (expectedType == "test" && (lid == "24199" || lid == "27215")) return null
 
         val url = if (expectedType == "test") {
             buildTestListUrl(lid, baseUrl)
         } else {
-            "$baseUrl/meol/jpk/course/layout/newpage/index.jsp?courseId=$lid"
+            buildCourseHomeUrl(lid, baseUrl)
         }
         return TheolCourseInfo(lid = lid, courseName = courseName, type = expectedType, url = url)
     }
@@ -368,12 +406,9 @@ object TheolParser {
     ): TheolHomeworkItem {
         val hasResult = resultHref.isNotEmpty()
         val trimmedScore = score.trim()
-        val completed = hasResult || (
-            trimmedScore.isNotEmpty() &&
-                trimmedScore != "暂无分数" &&
-                trimmedScore != "未评分" &&
-                trimmedScore != "暂无成绩"
-            )
+        val completed = hasResult || trimmedScore.toDoubleOrNull() != null ||
+            trimmedScore in setOf("已交", "已提交", "已批阅", "已评分", "已完成", "合格", "优秀", "良好", "及格", "不及格") ||
+            trimmedScore.matches(Regex("""[0-9]+(?:\.[0-9]+)?分"""))
         val deadlineMillis = parseDeadlineMillis(deadline)
         val open = when {
             deadline.trim() in setOf("", "不限", "无限制", "无截止时间") -> true
@@ -407,15 +442,27 @@ object TheolParser {
         )
     }
 
+    private const val ERROR_REPORT_MARKER = "只有注册用户才可以提交错误报告"
+
+    /** 学校将未建课提示也放在错误报告模板中。只认页面正文，脚本内的提示语不算。 */
+    internal fun isUnbuiltCourse(html: String): Boolean {
+        if (ERROR_REPORT_MARKER !in html || hasLoginOrPermissionError(html)) return false
+        val doc = Jsoup.parse(html)
+        return doc.selectFirst("input[type=password], table.valuelist") == null &&
+            "课程尚未建设" in doc.body().text().filterNot(Char::isWhitespace)
+    }
+
     /** 判断页面是否因登录超时、权限拒绝或跳转统一认证页导致无法访问内容 */
-    fun isPermissionDeniedOrExpired(html: String): Boolean {
+    fun isPermissionDeniedOrExpired(html: String): Boolean =
+        ERROR_REPORT_MARKER in html || hasLoginOrPermissionError(html)
+
+    private fun hasLoginOrPermissionError(html: String): Boolean {
         val lower = html.lowercase(Locale.ROOT)
         return lower.contains("permission denied") ||
             html.contains("登录时间超时") ||
             html.contains("请重新登录") ||
             html.contains("用户身份错误") ||
             html.contains("您尚未登录") ||
-            html.contains("只有注册用户才可以提交错误报告") ||
             lower.contains("type=\"password\"") ||
             html.contains("login-page-flowkey")
     }
@@ -675,7 +722,8 @@ object TheolParser {
         val href = rawHref.trim()
         if (href.isEmpty() || href.startsWith("#") || href.startsWith("javascript:", true)) return ""
         return runCatching {
-            val resolved = URL(URL(sourceUrl), href)
+            val resolved = if (href.startsWith("?")) URL(sourceUrl.substringBefore('#').substringBefore('?') + href)
+                else URL(URL(sourceUrl), href)
             if (resolved.protocol == "http" || resolved.protocol == "https") {
                 upgradeCourseScheme(resolved.toString())
             } else {

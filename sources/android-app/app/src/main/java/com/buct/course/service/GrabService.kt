@@ -17,6 +17,8 @@ import androidx.core.app.NotificationCompat
 import com.buct.course.MainActivity
 import com.buct.course.R
 import com.buct.course.manager.SmartSelector
+import com.buct.course.manager.TrackedCourse
+import com.buct.course.receiver.GrabAlarmReceiver
 import com.buct.course.manager.UserManager
 import com.buct.course.model.Course
 import com.buct.course.model.SchoolConfig
@@ -402,7 +404,16 @@ class GrabService : Service() {
                 }
                 return START_STICKY
             }
+            if (isRunning) return START_STICKY
             val school = currentSchool
+            if (intent.action == ACTION_START_FUZZY_MATCH && intent.hasExtra(GrabAlarmReceiver.EXTRA_TRACKING_ID) &&
+                (school == null || AcademicGatewayFactory.supports(school) ||
+                    serviceAccountStorageKey != UserManager.getInstance().currentAccountStorageKey)
+            ) {
+                broadcastLog("未启动监控，账号已改变")
+                stopSelf()
+                return START_NOT_STICKY
+            }
             if (school != null && AcademicGatewayFactory.supports(school)) {
                 startAcademicQueue(intent)
                 return START_STICKY
@@ -511,7 +522,14 @@ class GrabService : Service() {
                 currentSchool = UserManager.getInstance().currentSchool
                 
                 SmartSelector.getInstance().init(this)
-                SmartSelector.getInstance().restoreFuzzyMatchSettings()
+                // 调度与服务启动之间仍可能发生账号或目标切换，不能改为执行其他课程。
+                val expected = GrabAlarmReceiver.tracking(intent)
+                if (intent.hasExtra(GrabAlarmReceiver.EXTRA_TRACKING_ID) &&
+                    (expected == null || expected != TrackedCourse.current())) {
+                    broadcastLog("未启动监控，跟踪目标已改变")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 
                 val fuzzyTargetId = SmartSelector.getInstance().fuzzyMatchCourseId
                 val fuzzyTargetName = SmartSelector.getInstance().fuzzyMatchCourseName
@@ -532,12 +550,11 @@ class GrabService : Service() {
                 courseParams = SmartSelector.getInstance().courseParams?.toMap()
                 
                 startForeground(NOTIFICATION_ID, createNotification("模糊匹配：监控 $fuzzyTargetName"))
-                broadcastLog("启动模糊匹配模式：$fuzzyTargetName")
-                broadcastLog("每 ${interval}ms 轮询一次，检测人数变化")
-                
                 isFuzzyMatchMode = true
                 fuzzyMatchPollingCount = 0
                 isRunning = true
+                broadcastLog("启动模糊匹配模式：$fuzzyTargetName")
+                broadcastLog("每 ${interval}ms 轮询一次，检测人数变化")
                 
                 // 🔧 先获取隐藏参数，再启动模糊匹配轮询
                 fetchHiddenParamsAndStartFuzzyMatch(currentSchool!!)
@@ -1241,8 +1258,7 @@ class GrabService : Service() {
         academicJob?.cancel()
         academicJob = null
         isRunning = false
-        if (currentSchool?.let(AcademicGatewayFactory::supports) == true)
-            AcademicGrabRuntimeStore.update(serviceAccountStorageKey, AcademicGrabRuntime(false, successCount, failCount, retryCount))
+        AcademicGrabRuntimeStore.update(serviceAccountStorageKey, AcademicGrabRuntime(false, successCount, failCount, retryCount))
         isParallelTaskPoolRunning = false
         pendingGrabTasks.clear()
         activeGrabTasks.values.forEach { it.cancelled = true }
@@ -2328,8 +2344,7 @@ class GrabService : Service() {
     
     private fun broadcastUpdate(logMessage: String) {
         Log.d(TAG, logMessage)
-        if (currentSchool?.let(AcademicGatewayFactory::supports) == true)
-            AcademicGrabRuntimeStore.update(serviceAccountStorageKey, AcademicGrabRuntime(isRunning, successCount, failCount, retryCount))
+        AcademicGrabRuntimeStore.update(serviceAccountStorageKey, AcademicGrabRuntime(isRunning, successCount, failCount, retryCount))
         
         val intent = Intent(BROADCAST_UPDATE).apply {
             putExtra(EXTRA_LOG_MESSAGE, logMessage)

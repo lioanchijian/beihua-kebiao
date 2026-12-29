@@ -1,10 +1,10 @@
 {
-  "versionCode": 116,
-  "versionName": "1.0.9.26",
-  "releaseNotes": "修复切换账号时不同学号显示同一姓名的问题，并按本机绑定记录纠正旧信息。\n本科选课支持分类、搜索、筛选和展开教学班，刷新后保留当前分类。\n优化设置与选课页的滑动和大字号显示，修复部分版本检查更新误报。\n如果当前是 1.0.9.18 或更早版本，请先到 buctkb.cn/#download 安装 1.0.9.19 桥接包，再检查更新。无需卸载。",
+  "versionCode": 117,
+  "versionName": "1.0.9.27",
+  "releaseNotes": "北化在线同名课堂显示授课老师，可按老师查看作业、测验和资料。离线保留已缓存的课堂内容。\n本科选课支持跟踪已满课程，切换即时和定时模式时保留跟踪目标。修复重新定时后的误触发问题。\n改善窄屏和大字号下的课表顶栏及星期对齐。\n如果当前是 1.0.9.18 或更早版本，请先到 buctkb.cn/#download 安装 1.0.9.19 桥接包，再检查更新。无需卸载。",
   "downloadUrl": "https://buctkb.cn/download/beihua-kebiao-latest.apk",
   "forceUpdate": false,
-  "sha256": "b96229e47c9baf8925c78e858a2dc004567cee0fd7887d15ddf6a1fee1a57e21",
+  "sha256": "799d37e9e27807a307d890d1738cef4aae4ad37481f474c733133f3389e4c868",
   "downloadSources": [
     {
       "name": "官网",
@@ -12,11 +12,11 @@
     },
     {
       "name": "官网直链",
-      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.26.apk"
+      "url": "https://buctkb.cn/download/beihua-kebiao-1.0.9.27.apk"
     },
     {
       "name": "备用官网",
-      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.26.apk"
+      "url": "https://www.buctkb.cn/download/beihua-kebiao-1.0.9.27.apk"
     }
   ]
 }

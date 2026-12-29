@@ -63,10 +63,41 @@ class ScheduleAdaptationDeviceTest {
                 assertTrue("Title overlaps actions at $w/$f/$p", title.right <= actions.left + 1f || title.bottom <= actions.top + 1f)
                 assertTrue(actions.left >= viewport.left && actions.right <= viewport.right + 1f)
                 if (w == 412 && f == 1f) assertTrue("Keep the approved two-column header", title.right <= actions.left + 1f)
-                val actionBounds = listOf("上一周", "下一周", "导出", "设置").map {
-                    compose.onNodeWithContentDescription(it, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                if (w == 412 && f == 1f) {
+                    for (label in listOf("本周", "日", "周")) {
+                        val view = compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("schedule-view-buttons")),
+                            useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                        assertTrue("View button overlaps actions at $p", view.top >= actions.bottom - 1f || view.right <= actions.left)
+                    }
+                    if (p == 0f) {
+                        for (label in listOf("第一学期", "第二学期", "小学期")) {
+                            val measured = mutableListOf<TextLayoutResult>()
+                            compose.onNodeWithText(label, useUnmergedTree = true)
+                                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(measured) }
+                            val result = measured.single()
+                            // Compose 可能保留整段的可用宽度，按实际文字边界判断是否裁切。
+                            assertEquals(1, result.lineCount)
+                            assertEquals(label.length, result.getLineEnd(0))
+                            assertFalse(result.isLineEllipsized(0))
+                            assertTrue("Clipped $label", result.getLineLeft(0) >= -1f &&
+                                result.getLineRight(0) <= result.size.width + 1f &&
+                                result.getLineBottom(0) <= result.size.height + 1f)
+                        }
+                    }
                 }
-                actionBounds.forEach { assertEquals(actionBounds.first().center.y, it.center.y, 1f) }
+                val actionBounds = listOf("上一周", "下一周", "导出", "设置").map {
+                    compose.onNodeWithContentDescription(it, useUnmergedTree = true).assertIsDisplayed()
+                        .fetchSemanticsNode().boundsInRoot
+                }
+                actionBounds.forEach {
+                    assertEquals(actionBounds.first().center.y, it.center.y, 1f)
+                    assertTrue("Action clipped at $w/$f/$p", it.width > 0f && it.width >= it.height - 1f)
+                }
+                val today = mutableListOf<TextLayoutResult>()
+                compose.onNodeWithText("本周", useUnmergedTree = true).assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(today) }
+                assertEquals(2, today.single().getLineEnd(0))
+                assertTrue("本周 clipped at $w/$f/$p", today.single().getLineRight(0) <= today.single().size.width + 1f)
                 for (day in 1..7) {
                     val label = compose.onNodeWithTag("schedule-weekday-$day", true).fetchSemanticsNode().boundsInRoot
                     val card = compose.onNodeWithTag("schedule-course-day-$day", true).fetchSemanticsNode().boundsInRoot

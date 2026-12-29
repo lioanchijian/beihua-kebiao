@@ -1,14 +1,15 @@
 package com.buct.course.ui.route
 
 import com.buct.course.ui.system.GlassToaster
-import android.app.AlarmManager
-import android.app.PendingIntent
+import android.content.SharedPreferences
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.ContextCompat
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
-import android.util.Log
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
@@ -32,6 +33,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.Color
 import com.buct.course.demo.DemoData
 import com.buct.course.manager.SmartSelector
+import com.buct.course.manager.TrackedCourse
+import com.buct.course.academic.AcademicGrabScheduler
+import com.buct.course.academic.AcademicGrabRuntimeStore
+import com.buct.course.academic.GrabRunPolicy
 import com.buct.course.manager.UserManager
 import com.buct.course.model.SchoolConfig
 import com.buct.course.receiver.GrabAlarmReceiver
@@ -52,7 +57,13 @@ import kotlinx.coroutines.launch
 
 
 @Composable
-fun GrabProRoute() {
+fun GrabProRoute(onBrowseCourses: (() -> Unit)? = null) {
+    val session by UserManager.getInstance().sessionState.state.collectAsState()
+    key(session.token.accountStorageKey) { AccountWorkbench(onBrowseCourses) }
+}
+
+@Composable
+private fun AccountWorkbench(onBrowseCourses: (() -> Unit)?) {
     val academicSchool = UserManager.getInstance().currentSchool
     if (!UserManager.getInstance().isDemoMode && academicSchool != null && com.buct.course.academic.AcademicGatewayFactory.supports(academicSchool)) {
         AcademicGrabQueueRoute(academicSchool)
@@ -72,13 +83,14 @@ fun GrabProRoute() {
         putExtra(GrabService.EXTRA_ACCOUNT_STORAGE_KEY, accountStorageKey)
     }
     
-    // UI State - 从持久化存储加载
-    var isRunning by remember { mutableStateOf(false) }
+    val scheduler = remember { AcademicGrabScheduler(context) }
+    val runtime = remember { AcademicGrabRuntimeStore.get(accountStorageKey) }
+    var isRunning by remember { mutableStateOf(!isDemoMode && runtime.running) }
     var demoRunJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var demoQueueIndex by remember { mutableIntStateOf(-1) }
-    var successCount by remember { mutableIntStateOf(0) }
-    var failCount by remember { mutableIntStateOf(0) }
-    var retryCount by remember { mutableIntStateOf(0) }
+    var successCount by remember { mutableIntStateOf(if (isRunning) runtime.success else 0) }
+    var failCount by remember { mutableIntStateOf(if (isRunning) runtime.failed else 0) }
+    var retryCount by remember { mutableIntStateOf(if (isRunning) runtime.retries else 0) }
     var targetCourseName by remember { mutableStateOf<String?>(null) }
     var targetCourseTeacher by remember { mutableStateOf<String?>(null) }
     var logText by remember {
@@ -101,7 +113,7 @@ fun GrabProRoute() {
         mutableStateOf(if (isDemoMode) false else prefs.getBoolean(scopedPrefKey("scheduled_mode"), false))
     }
     var hasScheduledTask by remember {
-        mutableStateOf(if (isDemoMode) false else prefs.getBoolean(scopedPrefKey("has_scheduled_task"), false))
+        mutableStateOf(!isDemoMode && scheduler.isScheduled(accountStorageKey))
     }
     var scheduledTaskInfo by remember {
         mutableStateOf(if (isDemoMode) "" else prefs.getString(scopedPrefKey("scheduled_task_info"), "").orEmpty())
@@ -120,11 +132,25 @@ fun GrabProRoute() {
         mutableStateOf(if (isDemoMode) true else prefs.getBoolean(scopedPrefKey("exact_mode_global"), true))
     }
     
+    fun currentTracking() = if (isDemoMode) DemoData.trackedCourse else TrackedCourse.current()
+    var tracked by remember { mutableStateOf(currentTracking()) }
     var isFuzzyMatchMode by remember {
-        mutableStateOf(if (isDemoMode) false else prefs.getBoolean(scopedPrefKey("fuzzy_match_mode"), false))
+        mutableStateOf(when {
+            isDemoMode -> tracked != null
+            hasScheduledTask -> prefs.getBoolean(scopedPrefKey("scheduled_tracking"), false)
+            else -> prefs.getBoolean(scopedPrefKey("fuzzy_match_mode"), tracked != null)
+        })
     }
-    var fuzzyMatchTarget by remember {
-        mutableStateOf<String?>(if (isDemoMode) queue.firstOrNull()?.name else SmartSelector.getInstance().fuzzyMatchCourseName)
+    var pendingTracking by remember { mutableStateOf<TrackedCourse?>(null) }
+    var revertScheduleOnDismiss by remember { mutableStateOf(false) }
+
+    fun changeMode(monitor: Boolean) {
+        if (hasScheduledTask || isRunning) return
+        isFuzzyMatchMode = monitor
+        successCount = 0
+        failCount = 0
+        retryCount = 0
+        if (!isDemoMode) prefs.edit().putBoolean(scopedPrefKey("fuzzy_match_mode"), monitor).apply()
     }
 
     // 🔧 辅助函数：添加日志并限制在 100 条以内，防止变卡
@@ -196,8 +222,6 @@ fun GrabProRoute() {
             .putString(scopedPrefKey("course_keywords"), courseKeywords)
             .putString(scopedPrefKey("scheduled_datetime"), scheduledDateTime)
             .putBoolean(scopedPrefKey("scheduled_mode"), isScheduledMode)
-            .putBoolean(scopedPrefKey("has_scheduled_task"), hasScheduledTask)
-            .putString(scopedPrefKey("scheduled_task_info"), scheduledTaskInfo)
             .putString(scopedPrefKey("log_text"), logText)
             .putBoolean(scopedPrefKey("parallel_mode"), isParallelMode)  // 保存并行模式
             .putBoolean(scopedPrefKey("exact_mode_global"), isExactModeGlobal) // 🔧 保存全局模式状态
@@ -224,13 +248,11 @@ fun GrabProRoute() {
             return@LaunchedEffect
         }
 
-        SmartSelector.getInstance().init(context)
-        SmartSelector.getInstance().restoreFuzzyMatchSettings()
         val course = SmartSelector.getInstance().targetCourse
         targetCourseName = course?.name
         targetCourseTeacher = course?.teacher
-        isRunning = SmartSelector.getInstance().isRunning
-        fuzzyMatchTarget = SmartSelector.getInstance().fuzzyMatchCourseName
+        isRunning = AcademicGrabRuntimeStore.get(accountStorageKey).running
+        tracked = currentTracking()
         refreshQueue()
     }
 
@@ -241,6 +263,13 @@ fun GrabProRoute() {
                 isRunning = false
             }
         } else {
+            val pendingListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == scopedPrefKey("has_scheduled_task")) {
+                    hasScheduledTask = scheduler.isScheduled(accountStorageKey)
+                    scheduledTaskInfo = prefs.getString(scopedPrefKey("scheduled_task_info"), "").orEmpty()
+                }
+            }
+            prefs.registerOnSharedPreferenceChangeListener(pendingListener)
             val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action == GrabService.BROADCAST_UPDATE) {
@@ -315,6 +344,7 @@ fun GrabProRoute() {
         )
         
             onDispose {
+                prefs.unregisterOnSharedPreferenceChangeListener(pendingListener)
                 try { context.unregisterReceiver(receiver) } catch (e: Exception) {}
                 saveState()
             }
@@ -455,50 +485,39 @@ fun GrabProRoute() {
         }
     }
     
-    fun startFuzzyMatchGrabbing() {
+    fun startMonitoring(target: TrackedCourse, policy: GrabRunPolicy) {
+        successCount = 0
+        failCount = 0
+        retryCount = 0
         if (isDemoMode) {
-            fuzzyMatchTarget = queue.firstOrNull()?.name
-            appendLog("启动演示捡漏监控：${fuzzyMatchTarget ?: "暂无目标"}")
-            startGrabbing()
+            isRunning = true
+            appendLog("演示监控已开始，跟踪「${target.name}」全部教学班")
+            demoRunJob = demoScope.launch {
+                delay(1500)
+                retryCount = 1
+                appendLog("演示监控结束，未发送选课请求")
+                isRunning = false
+            }
             return
         }
 
-        val school = UserManager.getInstance().currentSchool
-        if (school == null) {
-            GlassToaster.show("请先登录")
-            return
-        }
-        
-        val fuzzyTargetId = SmartSelector.getInstance().fuzzyMatchCourseId
-        val fuzzyTargetName = SmartSelector.getInstance().fuzzyMatchCourseName
-        
-        if (fuzzyTargetId.isNullOrEmpty()) {
-            GlassToaster.show("请先设置监控目标")
-            return
-        }
-        
-        // 启用模糊匹配模式
-        SmartSelector.getInstance().setFuzzyMatchEnabled(true)
-        
         val serviceIntent = Intent(context, GrabService::class.java).apply {
             action = GrabService.ACTION_START_FUZZY_MATCH
             putGrabAccountExtras()
-            putExtra(GrabService.EXTRA_INTERVAL, interval.toIntOrNull() ?: 2000)
-            putExtra(GrabService.EXTRA_MAX_RETRY, maxRetry.toIntOrNull() ?: 999)
-            putExtra(GrabService.EXTRA_PARALLEL_MODE, isParallelMode)
+            GrabAlarmReceiver.putTracking(this, target)
+            putExtra(GrabService.EXTRA_INTERVAL, policy.intervalMillis.toInt())
+            putExtra(GrabService.EXTRA_MAX_RETRY, policy.maxAttempts)
+            putExtra(GrabService.EXTRA_PARALLEL_MODE, false)
         }
-        
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(serviceIntent)
-        } else {
-            context.startService(serviceIntent)
+        try {
+            ContextCompat.startForegroundService(context, serviceIntent)
+            isRunning = true
+            appendLog("已请求监控「${target.name}」")
+        } catch (_: RuntimeException) {
+            GlassToaster.show("未能启动监控，请检查应用权限")
         }
-        
-        appendLog("启动模糊匹配模式：$fuzzyTargetName")
-        isRunning = true
-        GlassToaster.show("模糊匹配监控已启动：$fuzzyTargetName")
     }
-    
+
     fun stopGrabbing() {
         if (isDemoMode) {
             demoRunJob?.cancel()
@@ -525,152 +544,90 @@ fun GrabProRoute() {
         isRunning = false
     }
     
-    // Scheduled Job Reference (to cancel if needed)
-    var scheduledJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val scope = rememberCoroutineScope()
-    
-    // AlarmManager PendingIntent request code
-    val ALARM_REQUEST_CODE = 9999
-
-    fun alarmRequestCodeFor(accountStorageKey: String): Int {
-        val hash = accountStorageKey.hashCode() and 0x0FFFFFFF
-        return ALARM_REQUEST_CODE + hash
-    }
-    
-    // Helper: 取消已设置的闹钟
-    fun cancelScheduledAlarm(ctx: Context, requestCode: Int) {
-        if (isDemoMode) return
-        val alarmManager = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(ctx, GrabAlarmReceiver::class.java).apply {
-            action = GrabAlarmReceiver.ACTION_SCHEDULED_GRAB
+    fun validAccount(): Boolean {
+        val user = UserManager.getInstance()
+        if (isRunning || hasScheduledTask) return false
+        if (!isDemoMode && (user.currentAccountStorageKey != accountStorageKey ||
+                user.currentAccountKey != accountKey || user.currentSchool == null ||
+                AcademicGrabRuntimeStore.get(accountStorageKey).running || scheduler.isScheduled(accountStorageKey))) {
+            GlassToaster.show("账号或任务状态已改变，请重新打开工作台")
+            return false
         }
-        val pendingIntent = PendingIntent.getBroadcast(
-            ctx, requestCode, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        alarmManager.cancel(pendingIntent)
+        return true
     }
-    
-    fun createScheduledTask() {
-        // 只使用队列中的课程
-        if (queue.isEmpty()) { 
-            GlassToaster.show("请先在队列中添加课程")
-            return 
-        }
-        if (scheduledDateTime.isBlank()) { GlassToaster.show("请选择开始时间"); return }
-        
-        val dateFormat = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault())
-        val targetTime = try { dateFormat.parse(scheduledDateTime) } catch (e: Exception) { null }
-        if (targetTime == null) { GlassToaster.show("日期格式错误"); return }
-        
-        val now = Date()
-        val delayMs = targetTime.time - now.time
-        if (delayMs <= 0) { GlassToaster.show("开始时间必须在当前时间之后"); return }
 
-        if (isDemoMode) {
-            hasScheduledTask = true
-            scheduledTaskInfo = "演示队列: ${queue.size}门\n开始时间: $scheduledDateTime"
-            appendLog("演示定时任务已创建：$scheduledDateTime，队列 ${queue.size} 门课程")
-            GlassToaster.show("演示定时任务已创建（仅当前页面有效）")
+    fun startTask(target: TrackedCourse?, timed: Boolean) {
+        if (!validAccount()) return
+        if ((target != null) != isFuzzyMatchMode || timed != isScheduledMode ||
+            (target != null && currentTracking() != target)) {
+            tracked = currentTracking()
+            GlassToaster.show("任务目标已改变，请核对后重新启动")
             return
         }
-        
-        val userManager = UserManager.getInstance()
-        val scheduledAccountKey = userManager.currentAccountKey
-        val scheduledAccountStorageKey = userManager.currentAccountStorageKey
-        val scheduledInterval = interval.toIntOrNull() ?: 1500
-        val scheduledMaxRetry = maxRetry.toIntOrNull() ?: 100
+        if (target == null && queue.isEmpty()) {
+            GlassToaster.show("请先在队列中添加课程")
+            return
+        }
+        val gap = interval.toIntOrNull()
+        val attempts = maxRetry.toIntOrNull()
+        if (gap == null || gap < 500 || attempts == null || attempts !in 1..1000) {
+            GlassToaster.show("间隔至少为 500 毫秒，尝试次数为 1–1000 次")
+            return
+        }
+        val policy = GrabRunPolicy(gap.toLong(), attempts)
+        if (!timed) {
+            if (target != null) startMonitoring(target, policy)
+            return
+        }
 
-        // Cancel any existing scheduled alarm for this account and legacy global alarm
-        cancelScheduledAlarm(context, alarmRequestCodeFor(scheduledAccountStorageKey))
-        cancelScheduledAlarm(context, ALARM_REQUEST_CODE)
-        scheduledJob?.cancel()
-        
-        // 使用队列中的课程名作为关键词
-        val queueKeywords = queue.mapNotNull { it.name }.joinToString(";")
-        
-        hasScheduledTask = true
-        val taskDescription = "队列课程: ${queue.size}门\n开始时间: $scheduledDateTime"
-        scheduledTaskInfo = taskDescription
-        saveState()
-        
-        val delayMinutes = delayMs / 60000
-        GlassToaster.show("定时任务已创建，将在 ${delayMinutes} 分钟后开始")
-        appendLog("定时任务已设置，将在 $scheduledDateTime 开始抢课")
-        if (queue.isNotEmpty()) {
-            appendLog("队列包含 ${queue.size} 门课程")
+        val trigger = runCatching { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US)
+            .apply { isLenient = false }.parse(scheduledDateTime)?.time }.getOrNull()
+        if (trigger == null || trigger <= System.currentTimeMillis()) {
+            GlassToaster.show("请选择未来的开始时间")
+            return
         }
-        appendLog("使用 AlarmManager 实现，后台也能可靠触发")
-        
-        // 使用 AlarmManager 设置可靠的定时任务
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(context, GrabAlarmReceiver::class.java).apply {
-            action = GrabAlarmReceiver.ACTION_SCHEDULED_GRAB
-            putExtra(GrabAlarmReceiver.EXTRA_COURSE_KEYWORDS, queueKeywords)
-            putExtra(GrabAlarmReceiver.EXTRA_ACCOUNT_KEY, scheduledAccountKey)
-            putExtra(GrabAlarmReceiver.EXTRA_ACCOUNT_STORAGE_KEY, scheduledAccountStorageKey)
-            putExtra(GrabAlarmReceiver.EXTRA_INTERVAL, scheduledInterval)
-            putExtra(GrabAlarmReceiver.EXTRA_MAX_RETRY, scheduledMaxRetry)
-            putExtra(GrabAlarmReceiver.EXTRA_PARALLEL_MODE, isParallelMode)
-        }
-        
-        val pendingIntent = PendingIntent.getBroadcast(
-            context,
-            alarmRequestCodeFor(scheduledAccountStorageKey),
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        
-        val triggerAtMillis = targetTime.time
-        
-        // 使用 setExactAndAllowWhileIdle 确保即使在省电模式也能触发
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-                Log.d("GrabProRoute", "✅ AlarmManager 设置成功: triggerAt=$triggerAtMillis")
-            } catch (e: SecurityException) {
-                // Android 12+ 需要 SCHEDULE_EXACT_ALARM 权限
-                Log.e("GrabProRoute", "AlarmManager 权限问题: ${e.message}")
-                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-            }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-        } else {
-            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
-        }
-        
-        // 同时也使用协程作为备用方案（如果App在前台会更快响应）
-        scheduledJob = scope.launch {
-            kotlinx.coroutines.delay(delayMs)
-            
-            // 如果协程先触发（App在前台），直接启动
-            if (hasScheduledTask) {
-                Log.d("GrabProRoute", "协程触发定时任务")
-                val activeManager = UserManager.getInstance()
-                if (scheduledAccountKey.isBlank() || scheduledAccountKey == activeManager.currentAccountKey || activeManager.switchToAccount(scheduledAccountKey)) {
-                    val serviceIntent = Intent(context, GrabService::class.java).apply {
-                        action = GrabService.ACTION_START_QUEUE
-                        putExtra(GrabService.EXTRA_ACCOUNT_KEY, scheduledAccountKey)
-                        putExtra(GrabService.EXTRA_ACCOUNT_STORAGE_KEY, scheduledAccountStorageKey)
-                        putExtra(GrabService.EXTRA_INTERVAL, scheduledInterval)
-                        putExtra(GrabService.EXTRA_MAX_RETRY, scheduledMaxRetry)
-                        putExtra(GrabService.EXTRA_PARALLEL_MODE, isParallelMode)
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        context.startForegroundService(serviceIntent)
-                    } else {
-                        context.startService(serviceIntent)
-                    }
-                    appendLog("定时任务触发，已启动队列抢课服务")
-                    isRunning = true
-                } else {
-                    appendLog("定时任务失败：找不到创建任务的账号，请重新登录")
-                    GlassToaster.show("定时任务账号已失效，请重新登录")
+        val description = if (target != null) "监控「${target.name}」" else "执行队列中的 ${queue.size} 门课程"
+        if (!isDemoMode) {
+            if (!scheduler.canScheduleExactly()) {
+                if (Build.VERSION.SDK_INT >= 31) runCatching {
+                    context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
                 }
-                
-                hasScheduledTask = false
-                saveState()
+                GlassToaster.show("允许精确闹钟后，请重新创建定时任务")
+                return
             }
+            try {
+                scheduler.schedule(accountKey, accountStorageKey, trigger, policy, target == null && isParallelMode, target)
+            } catch (_: RuntimeException) {
+                GlassToaster.show("定时任务创建失败，请检查闹钟权限或已有任务")
+                return
+            }
+            prefs.edit().putString(scopedPrefKey("scheduled_task_info"), description).apply()
+        }
+        scheduledTaskInfo = description
+        hasScheduledTask = true
+        appendLog((if (isDemoMode) "演示定时任务" else "定时任务") + "已创建，将于 $scheduledDateTime $description")
+        saveState()
+        GlassToaster.show(if (isDemoMode) "演示任务已创建，不会实际执行" else "定时任务已创建")
+    }
+
+    pendingTracking?.let { target ->
+        val timed = isScheduledMode
+        SystemDialog(
+            onDismissRequest = { pendingTracking = null },
+            title = { Text(if (timed) "创建定时监控？" else "开始监控？", style = MaterialTheme.typography.titleLarge) },
+            confirmButton = {
+                SystemPrimaryButton(text = if (timed) "确认创建" else "确认开始", onClick = {
+                    pendingTracking = null
+                    startTask(target, timed)
+                }, modifier = Modifier.fillMaxWidth())
+            },
+            dismissButton = {
+                SystemSecondaryButton(text = "取消", onClick = { pendingTracking = null }, modifier = Modifier.fillMaxWidth())
+            }
+        ) {
+            val whenText = if (timed) "将于 $scheduledDateTime" else "将立即"
+            Text("${whenText}监控「${target.name}」的全部教学班。有余量时会尝试选课，教师和上课时间可能不同。教学班队列不会同时执行。" +
+                if (isDemoMode) "当前为演示模式，不会提交选课。" else "")
         }
     }
 
@@ -686,7 +643,8 @@ fun GrabProRoute() {
         onIntervalChange = { interval = it },
         maxRetry = maxRetry,
         onMaxRetryChange = { maxRetry = it },
-        onStart = { startGrabbing() },
+        onBrowseCourses = onBrowseCourses,
+        onStart = { if (validAccount() && !isFuzzyMatchMode) startGrabbing() },
         onStop = { stopGrabbing() },
         onClearLog = { logText = "" },
         onClearTargetCourse = {
@@ -697,34 +655,31 @@ fun GrabProRoute() {
         },
         // 🔧 模糊匹配模式参数
         isFuzzyMatchMode = isFuzzyMatchMode,
-        onFuzzyMatchModeChange = { mode ->
-            isFuzzyMatchMode = mode
-            if (!isDemoMode) {
-                prefs.edit().putBoolean(scopedPrefKey("fuzzy_match_mode"), mode).apply()
-            }
-        },
-        fuzzyMatchTarget = fuzzyMatchTarget,
-        onStartFuzzyMatch = { startFuzzyMatchGrabbing() },
+        onFuzzyMatchModeChange = ::changeMode,
+        fuzzyMatchTarget = tracked?.name,
+        onStartFuzzyMatch = { pendingTracking = tracked },
         onClearFuzzyMatchTarget = {
-            if (!isDemoMode) SmartSelector.getInstance().clearFuzzyMatchTarget()
-            fuzzyMatchTarget = null
-            GlassToaster.show("已清除监控目标")
+            if (validAccount()) {
+                if (isDemoMode) DemoData.trackedCourse = null else SmartSelector.getInstance().clearFuzzyMatchTarget()
+                tracked = null
+                if (queue.isNotEmpty()) changeMode(false)
+                GlassToaster.show("已取消跟踪")
+            }
         },
         schoolName = UserManager.getInstance().currentSchool?.name ?: "",
         showQueueModeLabels = false, // 🔧 隐藏单项模式标签，只用全局开关控制
         scheduledDateTime = scheduledDateTime,
         isScheduledMode = isScheduledMode,
-        onScheduledModeChange = { isScheduledMode = it; saveState() },
-        onScheduledStart = { createScheduledTask() },
+        onScheduledModeChange = { enabled ->
+            revertScheduleOnDismiss = enabled && !isScheduledMode
+            isScheduledMode = enabled
+            saveState()
+        },
+        onScheduledStart = { if (isFuzzyMatchMode) pendingTracking = tracked else startTask(null, true) },
         hasScheduledTask = hasScheduledTask,
         scheduledTaskInfo = scheduledTaskInfo,
         onCancelScheduledTask = {
-            if (!isDemoMode) {
-                val currentStorageKey = UserManager.getInstance().currentAccountStorageKey
-                cancelScheduledAlarm(context, alarmRequestCodeFor(currentStorageKey))
-                cancelScheduledAlarm(context, ALARM_REQUEST_CODE)
-                scheduledJob?.cancel()
-            }
+            if (!isDemoMode) scheduler.cancel(accountStorageKey)
             hasScheduledTask = false
             scheduledTaskInfo = ""
             appendLog(if (isDemoMode) "已取消演示定时任务" else "已取消定时任务")
@@ -840,10 +795,18 @@ fun GrabProRoute() {
                     cal.get(Calendar.HOUR_OF_DAY),
                     cal.get(Calendar.MINUTE)
                 )
+                revertScheduleOnDismiss = false
                 saveState()
                 showGlassDateTimePicker = false
             },
-            onDismiss = { showGlassDateTimePicker = false }
+            onDismiss = {
+                if (revertScheduleOnDismiss) {
+                    isScheduledMode = false
+                    saveState()
+                }
+                revertScheduleOnDismiss = false
+                showGlassDateTimePicker = false
+            }
         )
     }
 

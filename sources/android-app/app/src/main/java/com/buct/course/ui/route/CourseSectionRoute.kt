@@ -72,7 +72,8 @@ fun CourseSectionRoute(onBack: (() -> Unit)? = null) {
                 .fillMaxWidth()
                 .consumeWindowInsets(WindowInsets.statusBars)
         ) {
-            if (tab == 0) CourseListRoute() else GrabProRoute()
+            if (tab == 0) CourseListRoute(onOpenWorkbench = { tab = 1 })
+            else GrabProRoute(onBrowseCourses = { tab = 0 })
         }
     }
 }

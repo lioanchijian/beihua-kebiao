@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.horizontalScroll
@@ -210,6 +211,9 @@ private class ScheduleHeaderMetrics(
     val actionRowExpanded: Dp,
     val actionRowCollapsed: Dp,
     val stackedActions: Boolean,
+    val splitActions: Boolean,
+    val actionInset: Dp,
+    val tightActions: Boolean,
     val semesterWidth: Dp,
     val prefixFontSize: TextUnit
 ) {
@@ -218,13 +222,15 @@ private class ScheduleHeaderMetrics(
 }
 
 @Composable
-private fun rememberScheduleHeaderMetrics(availableWidth: Dp): ScheduleHeaderMetrics {
+private fun rememberScheduleHeaderMetrics(
+    availableWidth: Dp, academicYear: Int, accountLabel: String
+): ScheduleHeaderMetrics {
     val screen = rememberScreenMetrics()
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val titleStyle = MaterialTheme.typography.bodyLarge
     val segmentStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold)
-    return remember(screen, availableWidth, density, measurer, titleStyle, segmentStyle) {
+    return remember(screen, availableWidth, density, measurer, titleStyle, segmentStyle, academicYear, accountLabel) {
         fun textSize(text: String, style: TextStyle) = measurer.measure(text, style, maxLines = 1)
         fun textWidth(text: String, style: TextStyle) = with(density) { textSize(text, style).size.width.toDp() }
         fun textHeight(text: String, style: TextStyle) = with(density) { textSize(text, style).size.height.toDp() }
@@ -243,33 +249,59 @@ private fun rememberScheduleHeaderMetrics(availableWidth: Dp): ScheduleHeaderMet
             textHeight("一", dayStyleCollapsed) + 1.dp + textHeight("28", dateStyleCollapsed) + 1.dp + 2.dp
         val weekRow = maxOf(screen.tall(HeaderWeekRowExpanded, 42.dp), weekdayStack, 30.dp * density.fontScale)
         val bottomPad = screen.tall(HeaderBottomPadExpanded, 4.dp)
-        // Four 48dp targets keep their original row. Fit the text to the actual parent,
-        // rather than stacking every device below an arbitrary screen-width breakpoint.
-// 字体放大后动作栏也会变宽。固定只扣 204dp 会把标题列压得过窄，
-        // 在 Android 16 / 大字号设备上「第 9 周」会被裁成只剩「第」。
-        // 实际动作栏约 270dp：本周 + 日/周 + 四个图标按钮。
-        // 之前只扣 204dp，标题列被压到「第」一个字宽。
-        val actionReserve = 276.dp * density.fontScale.coerceAtLeast(1f)
-        val titleAvailable = (availableWidth - PagePadding * 2 - actionReserve - 8.dp).coerceAtLeast(0.dp)
+        // 右列四个图标各有 48dp 触摸区，另有三个视图按钮。空间不足时先把右列分行。
+        val rail = com.buct.course.ui.system.TopBarLayoutMetrics
+        val actionWidth = rail.TouchTarget * 4 + rail.ActionSpacing * 3
+        val todayStyle = titleStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
+        val todayWidth = maxOf(rail.VisualSize, textWidth("本周", todayStyle) + 8.dp, textWidth("今天", todayStyle) + 8.dp)
+        val viewsWidth = todayWidth + rail.VisualSize * 2 + 6.dp * 2 + 8.dp
+        val inner = (availableWidth - PagePadding * 2).coerceAtLeast(1.dp)
+        val besideRail = inner - actionWidth - 8.dp
         val prefixSize = if (availableWidth < 380.dp) 12.sp else 14.sp
         val expandedStyle = titleStyle.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.sp)
         val collapsedStyle = expandedStyle.copy(fontSize = 17.sp)
         val prefixStyle = titleStyle.copy(fontSize = prefixSize, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
-        val segmentMinimum = textWidth("本学期", segmentStyle) * 2 + 30.dp
-        val titleMinimum = maxOf(textWidth("第 25 周", expandedStyle),
-            textWidth("第 25 周", collapsedStyle) + textWidth("下学期 · ", prefixStyle), segmentMinimum)
-        // 大字号优先级最高：不要为了把动作栏塞进同一行而牺牲标题。
-        val stacked = density.fontScale > 1.08f || titleAvailable < titleMinimum
-        val maxSemesterWidth = (availableWidth - PagePadding * 2).coerceAtLeast(1.dp)
-        val semesterWidth = if (stacked) {
-            minOf(maxOf(210.dp, segmentMinimum), maxSemesterWidth)
-        } else {
-            maxOf(segmentMinimum, minOf(210.dp * density.fontScale.coerceAtLeast(1f), titleAvailable, maxSemesterWidth))
+        // 玻璃分段控件两侧各留 3dp，每段再留 1dp 处理像素取整。
+        val segmentMinimum = textWidth("第一学期", segmentStyle) * 3 + 9.dp
+        val chipStyle = titleStyle.copy(fontWeight = FontWeight.SemiBold)
+        val yearWidth = if (academicYear > 0) {
+            textWidth("$academicYear-${academicYear + 1}", chipStyle.copy(fontSize = 12.sp)) + 54.dp
+        } else 0.dp
+        val accountWidth = if (accountLabel.isNotBlank()) {
+            textWidth(accountLabel.take(6), chipStyle.copy(fontSize = 11.sp)) + 52.dp
+        } else 0.dp
+        val titleMinimum = maxOf(
+            textWidth("第 25 周", expandedStyle) + yearWidth,
+            textWidth("第 25 周", collapsedStyle) + textWidth("第一学期 · ", prefixStyle) + yearWidth,
+            segmentMinimum + accountWidth
+        )
+        val stacked = density.fontScale > 1.08f || besideRail < titleMinimum
+        val split = !stacked && besideRail - viewsWidth < titleMinimum
+        // 独占一行时先收掉空隙和外边距，保留四个 48dp 热区。只在极窄窗口兜底横滑。
+        val tight = stacked && inner < actionWidth + viewsWidth
+        val compactWidth = rail.TouchTarget * 4 + todayWidth + rail.VisualSize * 2 + 3.dp * 3
+        val actionInset = if (tight) ((availableWidth - compactWidth) / 2 - 1.dp).coerceIn(0.dp, PagePadding) else PagePadding
+        val leftWidth = when {
+            stacked -> inner
+            split -> besideRail
+            else -> besideRail - viewsWidth
         }
+        val semesterWidth = minOf(
+            maxOf(210.dp, segmentMinimum),
+            (leftWidth - accountWidth).coerceAtLeast(segmentMinimum)
+        )
         val titleExpanded = textHeight("第 25 周", expandedStyle) + titleGap + HeaderSegmentHeight
-        val titleCollapsed = maxOf(textHeight("第 25 周", collapsedStyle), textHeight("下学期 · ", prefixStyle))
-        val actionExpanded = if (stacked) titleExpanded + 6.dp + 48.dp else maxOf(HeaderActionRowExpanded, titleExpanded)
-        val actionCollapsed = if (stacked) titleCollapsed + 6.dp + 48.dp else maxOf(HeaderActionRowCollapsed, titleCollapsed)
+        val titleCollapsed = maxOf(textHeight("第 25 周", collapsedStyle), textHeight("第一学期 · ", prefixStyle))
+        val actionExpanded = when {
+            stacked -> titleExpanded + 6.dp + rail.TouchTarget
+            split -> maxOf(titleExpanded, rail.TouchTarget + rail.VisualSize)
+            else -> maxOf(HeaderActionRowExpanded, titleExpanded)
+        }
+        val actionCollapsed = when {
+            stacked -> titleCollapsed + 6.dp + rail.TouchTarget
+            split -> maxOf(titleCollapsed, rail.TouchTarget + 30.dp)
+            else -> maxOf(HeaderActionRowCollapsed, titleCollapsed)
+        }
         val collapsedWeekRow = maxOf(HeaderWeekRowCollapsed, weekdayStackCollapsed, 26.dp * density.fontScale)
         ScheduleHeaderMetrics(
             // 展开态：上留白 + 标题行 + 标题间距 + 周次行 + 下留白
@@ -282,6 +314,9 @@ private fun rememberScheduleHeaderMetrics(availableWidth: Dp): ScheduleHeaderMet
             actionRowExpanded = actionExpanded,
             actionRowCollapsed = actionCollapsed,
             stackedActions = stacked,
+            splitActions = split,
+            actionInset = actionInset,
+            tightActions = tight,
             semesterWidth = semesterWidth,
             prefixFontSize = prefixSize
         )
@@ -495,7 +530,7 @@ fun ScheduleScreen(
     val pageScrolls = remember(maxWeeks, dayView) { List(maxWeeks) { ScrollState(0) } }
     val gridScrollState = pageScrolls[pagerState.currentPage.coerceIn(pageScrolls.indices)]
     val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerMetrics = rememberScheduleHeaderMetrics(maxWidth)
+    val headerMetrics = rememberScheduleHeaderMetrics(maxWidth, academicYear.takeIf { academicYears.isNotEmpty() } ?: 0, accountLabel)
     // 折叠行程 = 顶栏高度差，于是收缩与滚动 1:1 对消，全程跟手。
     val travelPx = with(LocalDensity.current) { headerMetrics.travel.toPx() }
     val headerCollapse by remember(travelPx, gridScrollState) {
@@ -726,7 +761,7 @@ fun WeekHeaderCompact(
         null
     }
     // 与 ScheduleScreen 里那份是同一个纯函数结果，不会算出两套几何
-    val headerMetrics = rememberScheduleHeaderMetrics(maxWidth)
+    val headerMetrics = rememberScheduleHeaderMetrics(maxWidth, academicYear.takeIf { academicYears.isNotEmpty() } ?: 0, accountLabel)
 
     Box(
         modifier = Modifier
@@ -787,6 +822,7 @@ fun WeekHeaderCompact(
                     )
             ) {
                 val actionScrollState = rememberScrollState()
+                val viewGap = if (headerMetrics.tightActions) 3.dp else 6.dp
                 ScheduleHeaderActionLayout(
                     stacked = headerMetrics.stackedActions,
                     modifier = Modifier
@@ -794,18 +830,22 @@ fun WeekHeaderCompact(
                         .height(
                             lerpDp(headerMetrics.actionRowExpanded, headerMetrics.actionRowCollapsed, collapse)
                         )
-                        .padding(horizontal = PagePadding)
+                        .padding(horizontal = headerMetrics.actionInset)
                 ) {
                     // 标题与分段控件同属一个纵列、芯片在右侧垂直居中——这是改动前
                     // 的构图。把芯片单独提到标题行会在分段控件右边空出一大块。
                     Column(
-                        modifier = Modifier.weight(1f).testTag("schedule-header-title"),
+                        modifier = Modifier.weight(1f).padding(horizontal = PagePadding - headerMetrics.actionInset)
+                            .testTag("schedule-header-title"),
                         verticalArrangement = Arrangement.spacedBy(
                             lerpDp(headerMetrics.titleGap, 0.dp, collapse)
                         )
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().then(
+                                if (academicYear > 0 && academicYears.isNotEmpty()) Modifier.horizontalScroll(rememberScrollState())
+                                else Modifier
+                            ),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // 学期信息从分段控件"凝聚"进标题：控件缩掉的同时
@@ -875,71 +915,82 @@ fun WeekHeaderCompact(
                         }
                     }
 
-                    // 动作栏回到加账号芯片之前的构成：今天/本周 + 日/周 + 四个圆钮。
-                    // 账号芯片已经挪到标题行，这一行不再需要挤，窄屏也放得下；
-                    // stacked 时仍保留横向滚动，兜住超大字号等极端情况。
-                    Row(
-                        modifier = Modifier.then(
-                            if (headerMetrics.stackedActions) {
-                                Modifier.fillMaxWidth().horizontalScroll(actionScrollState)
-                            } else Modifier
-                        ),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TodayChip(
-                            label = if (dayView) "今天" else "本周",
-                            onClick = onTodayClick,
-                            size = lerpDp(34.dp, 30.dp, collapse),
-                            collapse = collapse
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        DayViewToggle(
-                            dayView = dayView,
-                            onSelect = onDayViewChange,
-                            collapse = collapse,
-                            modifier = Modifier.padding(end = 8.dp)
-                        )
+                    val viewButtons: @Composable () -> Unit = {
+                        Row(Modifier.testTag("schedule-view-buttons"), verticalAlignment = Alignment.CenterVertically) {
+                            TodayChip(
+                                label = if (dayView) "今天" else "本周",
+                                onClick = onTodayClick,
+                                size = lerpDp(34.dp, 30.dp, collapse),
+                                collapse = collapse
+                            )
+                            Spacer(Modifier.width(viewGap))
+                            DayViewToggle(
+                                dayView = dayView,
+                                onSelect = onDayViewChange,
+                                gap = viewGap,
+                                collapse = collapse
+                            )
+                        }
+                    }
+                    val weekActions: @Composable () -> Unit = {
                         com.buct.course.ui.system.TopBarActionRail(
                             Modifier.testTag("schedule-header-actions"),
-                            spacing = lerpDp(4.dp, 3.dp, collapse)
+                            spacing = if (headerMetrics.tightActions) 0.dp else lerpDp(4.dp, 3.dp, collapse)
                         ) {
-                        val buttonSize = lerpDp(34.dp, 30.dp, collapse)
-                        val iconSize = lerpDp(16.dp, 15.dp, collapse)
-                        action(
-                            index = 0,
-                            icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                            contentDescription = "上一周",
-                            onClick = onPrevClick,
-                            enabled = currentWeek > 1,
-                            buttonSize = buttonSize,
-                            iconSize = iconSize
-                        )
-                        action(
-                            index = 1,
-                            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "下一周",
-                            onClick = onNextClick,
-                            enabled = currentWeek < 25,
-                            buttonSize = buttonSize,
-                            iconSize = iconSize
-                        )
-                        action(
-                            index = 2,
-                            icon = Icons.Default.Share,
-                            contentDescription = "导出",
-                            onClick = onExportClick,
-                            buttonSize = buttonSize,
-                            iconSize = iconSize
-                        )
-                        action(
-                            index = 3,
-                            icon = Icons.Default.Settings,
-                            contentDescription = "设置",
-                            onClick = onSettingsClick,
-                            buttonSize = buttonSize,
-                            iconSize = iconSize
-                        )
+                            val buttonSize = lerpDp(34.dp, 30.dp, collapse)
+                            val iconSize = lerpDp(16.dp, 15.dp, collapse)
+                            action(
+                                index = 0,
+                                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "上一周",
+                                onClick = onPrevClick,
+                                enabled = currentWeek > 1,
+                                buttonSize = buttonSize,
+                                iconSize = iconSize
+                            )
+                            action(
+                                index = 1,
+                                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "下一周",
+                                onClick = onNextClick,
+                                enabled = currentWeek < 25,
+                                buttonSize = buttonSize,
+                                iconSize = iconSize
+                            )
+                            action(
+                                index = 2,
+                                icon = Icons.Default.Share,
+                                contentDescription = "导出",
+                                onClick = onExportClick,
+                                buttonSize = buttonSize,
+                                iconSize = iconSize
+                            )
+                            action(
+                                index = 3,
+                                icon = Icons.Default.Settings,
+                                contentDescription = "设置",
+                                onClick = onSettingsClick,
+                                buttonSize = buttonSize,
+                                iconSize = iconSize
+                            )
+                        }
                     }
+                    if (headerMetrics.splitActions) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            weekActions()
+                            viewButtons()
+                        }
+                    } else {
+                        Row(
+                            modifier = if (headerMetrics.stackedActions) {
+                                Modifier.fillMaxWidth().horizontalScroll(actionScrollState)
+                            } else Modifier,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (headerMetrics.tightActions) viewGap else 8.dp)
+                        ) {
+                            viewButtons()
+                            weekActions()
+                        }
                     }
                 }
 
@@ -1019,7 +1070,7 @@ fun WeekHeaderCompact(
 private fun ScheduleHeaderActionLayout(stacked: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
     Layout(content = content, modifier = modifier) { measurables, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val actions = measurables[1].measure(loose.copy(maxHeight = 48.dp.roundToPx()))
+        val actions = measurables[1].measure(loose)
         val gap = if (stacked) 6.dp.roundToPx() else 8.dp.roundToPx()
         val title = measurables[0].measure(loose.copy(
             maxWidth = if (stacked) constraints.maxWidth else (constraints.maxWidth - actions.width - gap).coerceAtLeast(0),
@@ -1276,6 +1327,7 @@ private fun SemesterCapsuleToggle(
 private fun DayViewToggle(
     dayView: Boolean,
     onSelect: (Boolean) -> Unit,
+    gap: Dp,
     collapse: Float = 0f,
     modifier: Modifier = Modifier
 ) {
@@ -1283,7 +1335,7 @@ private fun DayViewToggle(
     val chipSize = lerpDp(34.dp, 30.dp, collapse)
     Row(
         modifier = modifier.height(chipSize),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(gap),
         verticalAlignment = Alignment.CenterVertically
     ) {
         DayViewChip(label = "日", selected = dayView, onClick = { if (!dayView) onSelect(true) }, size = chipSize)
@@ -1316,6 +1368,7 @@ private fun DayViewChip(
         Text(
             text = label,
             fontSize = 12.sp,
+            lineHeight = 14.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1324,7 +1377,7 @@ private fun DayViewChip(
     }
 }
 
-/** 回到今天/本周：玻璃圆钮，与右侧图标同一质感。 */
+/** 大字号下扩为胶囊，避免“本周”或“今天”的第二个字被裁掉。 */
 @Composable
 private fun TodayChip(
     label: String,
@@ -1337,7 +1390,8 @@ private fun TodayChip(
     val alpha = (1f - collapse * 1.4f).coerceIn(0.25f, 1f)
     Box(
         modifier = Modifier
-            .size(size)
+            .height(size)
+            .widthIn(min = size)
             .adaptiveGlassChip(backdrop, CircleShape, optics, enabled = true, interactive = true)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .graphicsLayer {
@@ -1348,7 +1402,10 @@ private fun TodayChip(
     ) {
         Text(
             text = label,
+            modifier = Modifier.padding(horizontal = 4.dp),
             fontSize = 11.sp,
+            lineHeight = 14.sp,
+            letterSpacing = 0.sp,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary,
             maxLines = 1

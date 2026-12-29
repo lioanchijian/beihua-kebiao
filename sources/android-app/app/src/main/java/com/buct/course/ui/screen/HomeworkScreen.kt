@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -57,8 +58,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.buct.course.manager.UserManager
-import com.buct.course.schedule.ScheduleCacheStore
-import com.buct.course.schedule.ScheduleCourseRecord
+import com.buct.course.manager.SyncSettings
+import com.buct.course.toolbox.homework.TheolCourseRepository
+import com.buct.course.toolbox.homework.scheduledLessons
 import com.buct.course.toolbox.ToolboxModules
 import com.buct.course.toolbox.ToolboxPreviewStore
 import com.buct.course.toolbox.homework.HomeworkRepository
@@ -69,10 +71,10 @@ import com.buct.course.toolbox.homework.LocalHomeworkTask
 import com.buct.course.toolbox.homework.isExpired
 import com.buct.course.toolbox.homework.isFinished
 import com.buct.course.toolbox.homework.isRelevant
-import com.buct.course.toolbox.homework.semesterStartMillis
 import com.buct.course.toolbox.theol.TheolHomeworkItem
 import com.buct.course.toolbox.theol.TheolTestItem
 import com.buct.course.ui.system.GlassPageScaffold
+import com.buct.course.ui.system.LiquidButton
 import com.buct.course.ui.system.PagePadding
 import com.buct.course.ui.system.SystemCompactSegmentedControl
 import com.buct.course.ui.system.SystemIconButton
@@ -99,21 +101,30 @@ private enum class HomeworkTab(val label: String) {
 @Composable
 fun HomeworkScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    HomeworkScreen(onBack) { courses, progress, onCourse ->
+        val user = UserManager.getInstance()
+        TheolCourseRepository(context, user.studentId.ifBlank { user.username }, user.accountPassword)
+            .load(courses, reuseFresh = true, onProgress = progress, onCourse = onCourse)
+    }
+}
+
+@Composable
+internal fun HomeworkScreen(onBack: () -> Unit, loadCourses: TheolCourseLoader) {
+    val context = LocalContext.current
+    val syncEnabled = SyncSettings.enabled(context)
     val manager = remember { UserManager.getInstance().apply { init(context) } }
     val accountKey = manager.currentAccountStorageKey
     val store = remember(accountKey) { HomeworkStore(context, accountKey) }
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val scheduleCourses = remember(accountKey) {
-        runCatching {
-            val school = manager.currentSchool ?: return@runCatching emptyList<ScheduleCourseRecord>()
-            ScheduleCacheStore(
-                context,
-                context.getSharedPreferences("schedule_cache", android.content.Context.MODE_PRIVATE)
-            ).currentCourses(accountKey, school.id)
-        }.getOrDefault(emptyList())
-    }
+    val scheduleCourses = remember(accountKey) { scheduledLessons(context, accountKey) }
 
+    val browser = remember(accountKey, scheduleCourses) { TheolBrowserState() }
+    val listScroll = rememberScrollState()
+    val course = browser.selected
+    val detailScroll = androidx.compose.runtime.key(accountKey, course?.scheduleName, browser.lid, browser.tab) {
+        rememberScrollState()
+    }
     var online by remember(accountKey) { mutableStateOf(store.readSnapshot()) }
     var tasks by remember(accountKey) { mutableStateOf(store.readTasks()) }
     var loading by remember { mutableStateOf(false) }
@@ -127,7 +138,7 @@ fun HomeworkScreen(onBack: () -> Unit) {
     var addDeadline by remember { mutableStateOf("") }
     var addNote by remember { mutableStateOf("") }
     var addError by remember { mutableStateOf<String?>(null) }
-    var webPage by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var webPage by remember(accountKey) { mutableStateOf<Triple<String, String, String>?>(null) }
     var mutedCourses by remember(accountKey) { mutableStateOf(store.readMutedCourses()) }
     var muteDraft by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showMute by remember { mutableStateOf(false) }
@@ -137,6 +148,7 @@ fun HomeworkScreen(onBack: () -> Unit) {
         return name.isNotBlank() && mutedCourses.contains(name)
     }
 
+    BackHandler(enabled = course != null && webPage == null, onBack = browser::close)
     webPage?.let { (title, url, lid) ->
         TheolWebScreen(
             title = title,
@@ -166,8 +178,8 @@ fun HomeworkScreen(onBack: () -> Unit) {
         store.saveTasks(next)
     }
 
-    suspend fun sync() {
-        if (loading) return
+    suspend fun sync(includeHistory: Boolean = false, reuseFresh: Boolean = false) {
+        if (loading || !SyncSettings.enabled(context)) return
         loading = true
         error = null
         message = null
@@ -178,27 +190,31 @@ fun HomeworkScreen(onBack: () -> Unit) {
             password = manager.accountPassword
         )
         repo.refresh(
+            includeHistory = includeHistory,
+            reuseFresh = reuseFresh,
             onProgress = { text -> mainHandler.post { progress = text } },
             onSnapshot = { snapshot -> mainHandler.post { online = snapshot } }
         )
             .onSuccess { snapshot ->
                 online = snapshot
-                val start = semesterStartMillis()
-                val currentHw = snapshot.homeworks.count { it.isRelevant(start) }
-                val currentTests = snapshot.tests.count { it.isRelevant(start) }
-                message = buildString {
-                    append("已同步北化在线历史记录：${snapshot.homeworks.size} 项作业、${snapshot.tests.size} 项测验；")
-                    append("本学期筛出 $currentHw 项作业、$currentTests 项测验")
-                    if (snapshot.failedCourseCount > 0) append("；${snapshot.failedCourseCount} 门课程暂时失败")
-                }
+                val now = System.currentTimeMillis()
+                val currentHw = snapshot.homeworks.count { it.isRelevant(now) }
+                val currentTests = snapshot.tests.count { it.isRelevant(now) }
+                message = "本学期找到 $currentHw 项作业、$currentTests 项测验"
             }
             .onFailure { error = it.message ?: "北化在线同步失败，请稍后重试" }
         loading = false
         progress = ""
     }
 
-    LaunchedEffect(accountKey) {
-        if (online.homeworks.isEmpty() && online.tests.isEmpty()) sync()
+    LaunchedEffect(accountKey, syncEnabled) {
+        if (syncEnabled && online.needsRefresh()) {
+            try {
+                sync(reuseFresh = true)
+            } finally {
+                loading = false
+            }
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -229,11 +245,24 @@ fun HomeworkScreen(onBack: () -> Unit) {
         }
     }
 
+    if (tab == HomeworkTab.COURSES.ordinal) {
+        LoadTheolCourses(scheduleCourses, browser, online, loading, syncEnabled, loadCourses)
+    }
+
     GlassPageScaffold(
-        title = "作业与测验",
-        subtitle = "北化在线同步 · 本地补录 · 表格导入",
-        onBack = onBack,
+        title = course?.scheduleName ?: "作业与测验",
+        subtitle = if (course == null) "北化在线同步 · 本地补录 · 表格导入" else {
+            val room = course.classrooms.singleOrNull { browser.lid == null || it.lid == browser.lid }
+            when {
+                browser.lid != null && room == null -> "原课堂已变更"
+                room != null && room.teacher.isNotBlank() -> "主讲教师  ${room.teacher}"
+                room != null -> course.labelFor(room.lid).ifBlank { "北化在线" }
+                else -> "全部 ${course.classrooms.size} 个课堂"
+            }
+        },
+        onBack = if (course == null) onBack else browser::close,
         actions = {
+            if (course != null) return@GlassPageScaffold
             if (loading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(22.dp),
@@ -241,14 +270,14 @@ fun HomeworkScreen(onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.primary
                 )
             } else {
-                SystemIconButton(Icons.Filled.Refresh, "同步北化在线", onClick = { scope.launch { sync() } })
+                SystemIconButton(Icons.Filled.Refresh, "同步北化在线", onClick = { scope.launch { sync() } }, enabled = syncEnabled)
             }
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(if (course == null) listScroll else detailScroll)
                 .padding(
                     start = PagePadding,
                     end = PagePadding,
@@ -257,6 +286,10 @@ fun HomeworkScreen(onBack: () -> Unit) {
                 ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (course != null) {
+                TheolCourseDetail(browser) { title, url, lid -> webPage = Triple(title, url, lid) }
+                return@Column
+            }
             error?.let { ToolboxErrorCard(it) }
             message?.let {
                 Text(
@@ -265,6 +298,13 @@ fun HomeworkScreen(onBack: () -> Unit) {
                     color = Color(0xFF34C759),
                     lineHeight = 18.sp
                 )
+            }
+            val incomplete = online.partial || error != null || online.syncedAt <= 0
+            if (!loading && online.partial) {
+                val warning = if (online.incompleteSources) "部分课程或待办尚未同步，请稍后重试。"
+                    else "${online.failedCourseCount} 门课程有内容暂时无法读取，已保留上次记录。"
+                Text(warning,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (loading) {
                 ToolboxCard {
@@ -288,20 +328,25 @@ fun HomeworkScreen(onBack: () -> Unit) {
                 (pendingTestsAll.size - pendingTests.size) +
                 tasks.count { !it.completed && isMuted(it.courseName) }
             val pending = pendingHw.size + pendingTests.size + localPending
-            LaunchedEffect(pending, pendingHw.size, pendingTests.size) {
+            LaunchedEffect(accountKey, pending, pendingHw.size, pendingTests.size, incomplete, loading) {
+                if (loading) return@LaunchedEffect
                 ToolboxPreviewStore.put(
                     context = context,
                     accountKey = manager.currentAccountKey,
                     moduleId = ToolboxModules.HOMEWORK,
                     primary = "$pending 项",
-                    secondary = "待交 · 作业 ${pendingHw.size} · 测验 ${pendingTests.size}"
+                    secondary = if (incomplete) "待交 · 部分课程未同步" else "待交 · 作业 ${pendingHw.size} · 测验 ${pendingTests.size}"
                 )
             }
             HomeworkSummaryCard(
+                syncEnabled = syncEnabled,
                 pending = pending,
                 allHomeworks = relevantHomeworks.size + tasks.size,
                 tests = relevantTests.size,
                 unfinished = pending,
+                loading = loading,
+                incomplete = incomplete,
+                onScanAll = { scope.launch { sync(includeHistory = true) } },
                 syncedAt = online.syncedAt
             )
 
@@ -369,19 +414,21 @@ fun HomeworkScreen(onBack: () -> Unit) {
                     if (pendingHwSorted.isEmpty() && pendingTasks.isEmpty() && pendingTestsSorted.isEmpty()) {
                         ToolboxEmptyCard(
                             if (mutedPendingCount > 0) "待交任务都已设为不提示。可在“全部作业”里查看。"
+                            else if (loading) "正在查询待交任务…"
+                            else if (incomplete) "已读取的课程暂无待交任务，部分课程仍需核对。"
                             else "本学期没有待交任务。可以手动添加，或从老师发的表格导入。"
                         )
                     } else {
                         if (pendingHwSorted.isNotEmpty()) {
                             ToolboxSectionTitle("待交作业", "${pendingHwSorted.size} 项")
                             pendingHwSorted.forEach { item ->
-                                HomeworkOnlineCard(item) { title, url -> webPage = Triple(title, url, item.lid) }
+                                HomeworkOnlineCard(item, teacher = online.courseTeachers[item.lid].orEmpty()) { title, url -> webPage = Triple(title, url, item.lid) }
                             }
                         }
                         if (pendingTestsSorted.isNotEmpty()) {
                             ToolboxSectionTitle("待完成测验", "${pendingTestsSorted.size} 项")
                             pendingTestsSorted.forEach { item ->
-                                HomeworkTestCard(item) { title, url -> webPage = Triple(title, url, item.lid) }
+                                HomeworkTestCard(item, teacher = online.courseTeachers[item.lid].orEmpty()) { title, url -> webPage = Triple(title, url, item.lid) }
                             }
                         }
                         if (pendingTasks.isNotEmpty()) {
@@ -410,13 +457,14 @@ fun HomeworkScreen(onBack: () -> Unit) {
                     val homeworks = relevantHomeworks.sortedBy { it.deadlineMillis ?: Long.MAX_VALUE }
                     val locals = tasks.sortedBy { it.deadlineMillis ?: Long.MAX_VALUE }
                     if (homeworks.isEmpty() && locals.isEmpty()) {
-                        ToolboxEmptyCard("本学期还没有作业。")
+                        ToolboxEmptyCard(if (loading || incomplete) "暂未读到作业，可在总览中补查全部课程。" else "本学期还没有作业。")
                     } else {
                         if (homeworks.isNotEmpty()) {
                             ToolboxSectionTitle("北化在线", "${homeworks.size} 项")
                             homeworks.forEach { item ->
                                 HomeworkOnlineCard(
                                     item = item,
+                                    teacher = online.courseTeachers[item.lid].orEmpty(),
                                     muted = isMuted(item.courseName)
                                 ) { title, url -> webPage = Triple(title, url, item.lid) }
                             }
@@ -440,12 +488,13 @@ fun HomeworkScreen(onBack: () -> Unit) {
                 HomeworkTab.TESTS -> {
                     val tests = relevantTests.sortedBy { it.endTimeMillis ?: Long.MAX_VALUE }
                     if (tests.isEmpty()) {
-                        ToolboxEmptyCard("本学期北化在线没有返回测验。")
+                        ToolboxEmptyCard(if (loading || incomplete) "暂未读到测验，可在总览中补查全部课程。" else "本学期北化在线没有返回测验。")
                     } else {
                         ToolboxSectionTitle("在线测验", "${tests.size} 项")
                         tests.forEach { item ->
                             HomeworkTestCard(
                                 item = item,
+                                teacher = online.courseTeachers[item.lid].orEmpty(),
                                 muted = isMuted(item.courseName)
                             ) { title, url -> webPage = Triple(title, url, item.lid) }
                         }
@@ -453,19 +502,12 @@ fun HomeworkScreen(onBack: () -> Unit) {
                 }
 
                 HomeworkTab.COURSES -> {
-                    TheolCourseBrowser(
-                        context = context,
-                        username = manager.studentId.ifBlank { manager.username },
-                        password = manager.accountPassword,
-                        accountKey = accountKey,
-                        scheduleCourses = scheduleCourses,
-                        onOpen = { title, url, lid -> webPage = Triple(title, url, lid) }
-                    )
+                    TheolCourseBrowser(scheduleCourses, browser, loading, syncEnabled) { scope.launch { sync() } }
                 }
             }
 
             Text(
-                text = "在线作业和测验来自 course.buct.edu.cn，统计按当前学期筛选（秋季 9 月起、春季 2 月起）；提交会打开学校原页面。本地任务只保存在本机，按账号隔离。",
+                text = "默认同步待办、课表匹配课程和北化在线首页。仍缺作业时可补查全部课程。只显示本学期记录，提交请在学校原页面操作。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp
@@ -629,11 +671,15 @@ fun HomeworkScreen(onBack: () -> Unit) {
 
 @Composable
 private fun HomeworkSummaryCard(
+    syncEnabled: Boolean,
     pending: Int,
     allHomeworks: Int,
     tests: Int,
     unfinished: Int,
-    syncedAt: Long
+    syncedAt: Long,
+    loading: Boolean,
+    incomplete: Boolean,
+    onScanAll: () -> Unit
 ) {
     ToolboxCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -642,13 +688,18 @@ private fun HomeworkSummaryCard(
             Column(Modifier.weight(1f)) {
                 Text("作业总览", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (syncedAt > 0) "上次同步 ${formatHomeworkTime(syncedAt)}" else "尚未同步北化在线",
+                    when {
+                        !syncEnabled -> "在线同步已关闭，显示本机记录"
+                        loading -> "同步中…"
+                        syncedAt <= 0 -> "尚未同步北化在线"
+                        incomplete -> "部分同步 ${formatHomeworkTime(syncedAt)}"
+                        else -> "上次同步 ${formatHomeworkTime(syncedAt)}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            ToolboxBadge(if (unfinished > 0) "有 $unfinished 项未完成" else "全部完成",
-                if (unfinished > 0) Color(0xFFFF9F0A) else Color(0xFF34C759))
+            TextButton(onClick = onScanAll, enabled = syncEnabled && !loading) { Text("补查全部课程") }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HomeworkMetric("待交", pending, Color(0xFFFF9F0A), Modifier.weight(1f))
@@ -671,19 +722,25 @@ private fun HomeworkMetric(label: String, value: Int, color: Color, modifier: Mo
     }
 }
 
+internal fun onlineCourseLabel(courseName: String, teacher: String): String =
+    listOf(courseName, teacher).filter(String::isNotBlank).joinToString(" · ")
+
 @Composable
 internal fun HomeworkOnlineCard(
     item: TheolHomeworkItem,
+    teacher: String = "",
     muted: Boolean = false,
     onOpen: (String, String) -> Unit
 ) {
+    val label = onlineCourseLabel(item.courseName, teacher)
     val finished = item.isFinished()
-    val link = item.submitHref.ifBlank { item.detailHref }
+    val submitting = !finished && item.canSubmit && !item.isExpired() && item.submitHref.isNotBlank()
+    val link = if (submitting) item.submitHref else item.detailHref.ifBlank { item.resultHref }
     ToolboxCard(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (item.courseName.isNotBlank()) {
-                    Text(item.courseName, style = MaterialTheme.typography.labelMedium, color = Color(0xFF0A84FF))
+                if (label.isNotBlank()) {
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = Color(0xFF0A84FF))
                 }
                 Text(
                     item.title.ifBlank { "未命名作业" },
@@ -698,12 +755,13 @@ internal fun HomeworkOnlineCard(
                 ToolboxBadge(
                     when {
                         finished -> "已完成"
-                        item.canSubmit -> "可提交"
+                        submitting -> "可提交"
+                        item.isExpired() -> "已截止"
                         else -> "待交"
                     },
                     when {
                         finished -> Color(0xFF34C759)
-                        item.canSubmit -> Color(0xFFFF9F0A)
+                        submitting -> Color(0xFFFF9F0A)
                         else -> Color(0xFF8E8E93)
                     }
                 )
@@ -726,10 +784,10 @@ internal fun HomeworkOnlineCard(
             )
         }
         if (link.isNotBlank()) {
-            TextButton(
-                onClick = { onOpen(item.courseName.ifBlank { "北化在线" }, link) },
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-            ) { Text(if (finished) "查看作业" else "去提交") }
+            LiquidButton(onClick = { onOpen(label.ifBlank { "北化在线" }, link) }, minHeight = 40.dp) {
+                Text(if (submitting) "去提交" else "查看作业", style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary)
+            }
         }
     }
 }
@@ -737,16 +795,18 @@ internal fun HomeworkOnlineCard(
 @Composable
 internal fun HomeworkTestCard(
     item: TheolTestItem,
+    teacher: String = "",
     muted: Boolean = false,
     onOpen: (String, String) -> Unit
 ) {
+    val label = onlineCourseLabel(item.courseName, teacher)
     val finished = item.isFinished()
-    val link = item.testUrl.ifBlank { item.resultHref }
+    val link = if (finished) item.resultHref.ifBlank { item.testUrl } else item.testUrl
     ToolboxCard {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (item.courseName.isNotBlank()) {
-                    Text(item.courseName, style = MaterialTheme.typography.labelMedium, color = Color(0xFFAF52DE))
+                if (label.isNotBlank()) {
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = Color(0xFFAF52DE))
                 }
                 Text(item.title.ifBlank { "未命名测验" }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
             }
@@ -772,10 +832,10 @@ internal fun HomeworkTestCard(
             )
         }
         if (link.isNotBlank()) {
-            TextButton(
-                onClick = { onOpen(item.courseName.ifBlank { "北化在线测验" }, link) },
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-            ) { Text(if (finished) "查看结果" else "进入测验") }
+            LiquidButton(onClick = { onOpen(label.ifBlank { "北化在线测验" }, link) }, minHeight = 40.dp) {
+                Text(if (finished) "查看结果" else "进入测验", style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary)
+            }
         }
     }
 }

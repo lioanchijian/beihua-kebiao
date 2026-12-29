@@ -39,7 +39,7 @@ fun TaskModeBar(
                 selectedIndex = if (fuzzy) 1 else 0,
                 onSelect = { onFuzzyChange(it == 1) },
                 modifier = Modifier.weight(1f).testTag("task-matching-selector"),
-                enabled = enabled && !scheduled,
+                enabled = enabled,
                 height = 48.dp,
                 labelContent = { index, selection, color ->
                     val monitor = index == 1

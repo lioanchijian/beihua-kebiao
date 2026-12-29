@@ -10,7 +10,7 @@ import org.json.JSONObject
  * 作业页缓存：北化在线快照 + 本地待办，按账号分文件保存。
  * 失败时保留旧快照，避免一次网络异常把已有列表清空。
  */
-class HomeworkStore(context: Context, accountKey: String) {
+class HomeworkStore(context: Context, internal val accountKey: String) {
     private val prefs = context.getSharedPreferences(
         "homework_${accountKey.ifBlank { "default" }.replace(Regex("[^A-Za-z0-9_.-]"), "_")}",
         Context.MODE_PRIVATE
@@ -25,10 +25,24 @@ class HomeworkStore(context: Context, accountKey: String) {
                 tests = root.optJSONArray("tests").toTestList(),
                 syncedAt = root.optLong("syncedAt", 0L),
                 failedCourseCount = root.optInt("failedCourseCount", 0),
-                courseCount = root.optInt("courseCount", 0)
+                courseCount = root.optInt("courseCount", 0),
+                parserVersion = root.optInt("parserVersion", 0),
+                incompleteSources = root.optBoolean("incompleteSources", false),
+                completedLids = root.lids("completedLids"),
+                unbuiltLids = root.lids("unbuiltLids"),
+                courseTeachers = root.stringMap("courseTeachers"),
+                courseNames = root.stringMap("courseNames")
             )
         }.getOrDefault(HomeworkSnapshot())
     }
+
+    private fun JSONObject.lids(key: String): Set<String> = optJSONArray(key)?.let { ids ->
+        (0 until ids.length()).map { ids.optString(it) }.filter { it.isNotBlank() }.toSet()
+    }.orEmpty()
+
+    private fun JSONObject.stringMap(key: String): Map<String, String> = optJSONObject(key)?.let { entries ->
+        entries.keys().asSequence().associateWith { entries.optString(it) }
+    }.orEmpty()
 
     fun saveSnapshot(snapshot: HomeworkSnapshot) {
         val root = JSONObject().apply {
@@ -37,6 +51,12 @@ class HomeworkStore(context: Context, accountKey: String) {
             put("syncedAt", snapshot.syncedAt)
             put("failedCourseCount", snapshot.failedCourseCount)
             put("courseCount", snapshot.courseCount)
+            put("parserVersion", snapshot.parserVersion)
+            put("incompleteSources", snapshot.incompleteSources)
+            put("completedLids", JSONArray(snapshot.completedLids.toList()))
+            put("unbuiltLids", JSONArray(snapshot.unbuiltLids.toList()))
+            put("courseTeachers", JSONObject(snapshot.courseTeachers))
+            put("courseNames", JSONObject(snapshot.courseNames))
         }
         prefs.edit().putString(KEY_SNAPSHOT, root.toString()).apply()
     }

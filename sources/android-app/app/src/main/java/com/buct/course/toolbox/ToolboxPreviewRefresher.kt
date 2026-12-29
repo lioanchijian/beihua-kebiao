@@ -14,7 +14,6 @@ import com.buct.course.toolbox.homework.HomeworkStore
 import com.buct.course.toolbox.homework.isExpired
 import com.buct.course.toolbox.homework.isFinished
 import com.buct.course.toolbox.homework.isRelevant
-import com.buct.course.toolbox.homework.semesterStartMillis
 import com.buct.course.toolbox.jwnotice.JwNoticeClient
 import com.buct.course.toolbox.mail.MailClient
 import com.buct.course.toolbox.portal.PortalClient
@@ -130,24 +129,22 @@ object ToolboxPreviewRefresher {
             username = user.studentId.ifBlank { user.username },
             password = user.accountPassword
         )
-        repo.refresh().getOrThrow()
+        val snapshot = repo.refresh(reuseFresh = true).getOrThrow()
 
         val now = System.currentTimeMillis()
-        val snapshot = store.readSnapshot()
         val tasks = store.readTasks()
         val muted = store.readMutedCourses()
-        val start = semesterStartMillis(now)
         val pendingHomeworks = snapshot.homeworks.filter {
-            it.isRelevant(start) && !it.isFinished() && !it.isExpired(now) && !muted.contains(it.courseName.trim())
+            it.isRelevant(now) && !it.isFinished() && !it.isExpired(now) && !muted.contains(it.courseName.trim())
         }
         val pendingTests = snapshot.tests.filter {
-            it.isRelevant(start) && !it.isFinished() && !it.isExpired(now) && !muted.contains(it.courseName.trim())
+            it.isRelevant(now) && !it.isFinished() && !it.isExpired(now) && !muted.contains(it.courseName.trim())
         }
         val local = tasks.count { !it.completed && !muted.contains(it.courseName.trim()) }
         val pending = pendingHomeworks.size + pendingTests.size + local
         return ToolboxPreview(
             primary = "$pending 项",
-            secondary = "待交 · 作业 ${pendingHomeworks.size} · 测验 ${pendingTests.size}"
+            secondary = if (snapshot.partial) "待交 · 部分课程未同步" else "待交 · 作业 ${pendingHomeworks.size} · 测验 ${pendingTests.size}"
         )
     }
 

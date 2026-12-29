@@ -158,10 +158,11 @@ fun GrabProScreen(
     supportsParallel: Boolean = true,
     supportsManualAdd: Boolean = true,
     supportsImmediateManual: Boolean = false,
-    systemNotice: String = ""
+    systemNotice: String = "",
+    onBrowseCourses: (() -> Unit)? = null
 ) {
     val scrollState = rememberLazyListState()
-    var localScheduledMode by rememberSaveable { mutableStateOf(isScheduledMode && supportsScheduling) }
+    var localScheduledMode by rememberSaveable { mutableStateOf((hasScheduledTask || isScheduledMode) && supportsScheduling) }
     var showWarningDialog by remember { mutableStateOf(false) }
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     var logExpanded by rememberSaveable { mutableStateOf(false) }
@@ -177,8 +178,8 @@ fun GrabProScreen(
             onPickDateTime?.invoke()
         }
     }
-    LaunchedEffect(isScheduledMode, supportsScheduling) {
-        localScheduledMode = isScheduledMode && supportsScheduling
+    LaunchedEffect(isScheduledMode, hasScheduledTask, supportsScheduling) {
+        localScheduledMode = (hasScheduledTask || isScheduledMode) && supportsScheduling
     }
     if (showWarningDialog) ScheduleWarningDialog(
         onConfirm = {
@@ -194,23 +195,30 @@ fun GrabProScreen(
     )
 
     val currentCourse = queue.getOrNull(currentQueueIndex)
+    // 研究生的智能匹配由教学班队列管理，独立的跟踪目标仅用于提供模式切换的工作台。
+    val tracking = isFuzzyMatchMode && (onFuzzyMatchModeChange != null || !localScheduledMode)
+    val trackingPanel = tracking && onFuzzyMatchModeChange != null
+    val selection = GrabTaskSelection(tracking, fuzzyMatchTarget, queue.size, targetCourseName)
     val console = GrabConsoleUiState(
         running = isRunning, scheduled = localScheduledMode,
         waitingForSchedule = hasScheduledTask && !isRunning,
-        courseCount = queue.size, attempts = retryCount, successes = successCount, failures = failCount,
+        courseCount = selection.count, attempts = retryCount, successes = successCount, failures = failCount,
         taskTitle = when {
-            isFuzzyMatchMode && !localScheduledMode -> fuzzyMatchTarget?.takeIf { it.isNotBlank() } ?: "选择要监控的课程组"
+            tracking -> fuzzyMatchTarget?.takeIf { it.isNotBlank() } ?: "选择要跟踪的课程"
             isRunning -> currentCourse?.name ?: targetCourseName ?: "正在执行队列"
+            queue.isNotEmpty() -> "${queue.size} 门课程待执行"
             !targetCourseName.isNullOrBlank() -> targetCourseName
-            queue.isNotEmpty() -> queue.size.toString() + " 门课程待执行"
             else -> "添加你的第一门课程"
         },
         taskSubtitle = when {
-            hasScheduledTask && localScheduledMode -> scheduledTaskInfo.ifBlank { "等待计划时间" }
-            !targetCourseName.isNullOrBlank() -> targetCourseTeacher.orEmpty()
-            isFuzzyMatchMode && !localScheduledMode -> "持续检查所选课程组"
+            hasScheduledTask -> scheduledDateTime.ifBlank { scheduledTaskInfo.ifBlank { "等待计划时间" } }
+            trackingPanel && selection.count == 0 -> "从选课页跟踪整门课"
+            trackingPanel && isRunning -> "正在检查各教学班余量"
+            trackingPanel && localScheduledMode -> "整门课 · 等待创建定时任务"
+            trackingPanel -> "整门课 · 点下方开始监控"
             queue.isNotEmpty() -> if (isParallelMode) "并行处理 · 最多 2 门" else "按队列顺序执行"
-            else -> "从课程列表添加到队列"
+            !targetCourseName.isNullOrBlank() -> targetCourseTeacher.orEmpty()
+            else -> "从选课页添加教学班"
         }
     )
     val collapseTravel = with(LocalDensity.current) { 96.dp.toPx() }
@@ -222,17 +230,17 @@ fun GrabProScreen(
     }
     val canStart = when {
         isRunning -> true
-        localScheduledMode && hasScheduledTask -> onCancelScheduledTask != null
-        localScheduledMode -> scheduledDateTime.isNotBlank() && queue.isNotEmpty() && onScheduledStart != null
-        isFuzzyMatchMode -> !fuzzyMatchTarget.isNullOrBlank() && onStartFuzzyMatch != null
-        else -> !targetCourseName.isNullOrBlank() || queue.isNotEmpty()
+        hasScheduledTask -> onCancelScheduledTask != null
+        localScheduledMode -> selection.canSchedule(scheduledDateTime) && onScheduledStart != null
+        tracking -> selection.count > 0 && onStartFuzzyMatch != null
+        else -> selection.count > 0
     }
     val action: () -> Unit = {
         when {
             isRunning -> onStop()
-            localScheduledMode && hasScheduledTask -> onCancelScheduledTask?.invoke()
+            hasScheduledTask -> onCancelScheduledTask?.invoke()
             localScheduledMode -> onScheduledStart?.invoke()
-            isFuzzyMatchMode -> onStartFuzzyMatch?.invoke()
+            tracking -> onStartFuzzyMatch?.invoke()
             else -> {
                 val manualCount = queue.count { it.classId.isNullOrEmpty() }
                 if (!supportsImmediateManual && manualCount > 0 && targetCourseName.isNullOrBlank()) {
@@ -248,13 +256,17 @@ fun GrabProScreen(
         }
     }
     val queueHeadingIndex = 2 + if (systemNotice.isNotBlank()) 1 else 0
-    val advancedIndex = queueHeadingIndex + 1 + if (queue.isEmpty()) 1 else queue.size + if (supportsManualAdd && onAddCourse != null) 1 else 0
+    val advancedIndex = queueHeadingIndex + when {
+        trackingPanel -> 1
+        queue.isEmpty() -> 2
+        else -> 1 + queue.size + if (supportsManualAdd && onAddCourse != null) 1 else 0
+    }
     fun reveal(index: Int) { scope.launch { if (reduced) scrollState.scrollToItem(index) else scrollState.animateScrollToItem(index) } }
     val quickActions = buildList {
-        if (supportsManualAdd && onAddCourse != null) add(TaskQuickAction("add", "添加课程", AnimatedIconSpec.Add,
+        if (!trackingPanel && supportsManualAdd && onAddCourse != null) add(TaskQuickAction("add", "添加课程", AnimatedIconSpec.Add,
             configurationEnabled, caption = "添加", onClick = onAddCourse))
         if (onFuzzyMatchModeChange != null) add(TaskQuickAction("match", if (isFuzzyMatchMode) "切换为精确执行" else "切换为模糊监控",
-            AnimatedIconSpec.ScanLock, configurationEnabled && !localScheduledMode, isFuzzyMatchMode,
+            AnimatedIconSpec.ScanLock, configurationEnabled, isFuzzyMatchMode,
             caption = if (isFuzzyMatchMode) "精确" else "监控",
             iconProgress = if (isFuzzyMatchMode) 0f else 1f) { onFuzzyMatchModeChange(!isFuzzyMatchMode); reveal(0) })
         if (supportsScheduling && onPickDateTime != null) add(TaskQuickAction("schedule", "设置定时任务",
@@ -262,7 +274,7 @@ fun GrabProScreen(
             caption = "定时") { openSchedule(); reveal(0) })
         add(TaskQuickAction("advanced", "高级设置", AnimatedIconSpec.Settings, configurationEnabled, caption = "参数") { advancedExpanded = true; reveal(advancedIndex) })
         add(TaskQuickAction("logs", "运行日志", AnimatedIconSpec.Log, caption = "日志") { logExpanded = true; reveal(advancedIndex + 1) })
-        add(TaskQuickAction("queue", "课程队列", AnimatedIconSpec.Courses, caption = "队列") { reveal(queueHeadingIndex) })
+        add(TaskQuickAction("queue", if (trackingPanel) "跟踪课程" else "课程队列", AnimatedIconSpec.Courses, caption = if (trackingPanel) "目标" else "队列") { reveal(queueHeadingIndex) })
     }
     val wallpaper = LocalAppBackdrop.current
     val pageBackdrop = if (wallpaper != null && isBackdropSupported()) rememberLayerBackdrop() else null
@@ -330,7 +342,9 @@ fun GrabProScreen(
                     },
                     onClearTarget = when {
                         !configurationEnabled -> null
-                        isFuzzyMatchMode && !fuzzyMatchTarget.isNullOrBlank() -> onClearFuzzyMatchTarget
+                        trackingPanel -> null
+                        tracking -> onClearFuzzyMatchTarget
+                        queue.isNotEmpty() && onFuzzyMatchModeChange != null -> null
                         !targetCourseName.isNullOrBlank() -> onClearTargetCourse
                         else -> null
                     })
@@ -357,7 +371,7 @@ fun GrabProScreen(
                                     modifier = Modifier.testTag("task-cancel-timing")
                                 ) { Text("取消定时设置", style = MaterialTheme.typography.labelMedium) }
                             }
-                            if (onCourseKeywordsChange != null) GlassTextField(
+                            if (!trackingPanel && onCourseKeywordsChange != null) GlassTextField(
                                 courseKeywords, onCourseKeywordsChange, Modifier.fillMaxWidth(),
                                 placeholder = "课程或教师关键词", enabled = !isRunning && !hasScheduledTask)
                             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -375,26 +389,74 @@ fun GrabProScreen(
                     }
                 }
             }
-            item(key = "queue-heading") {
-                Row(Modifier.fillMaxWidth().moduleEntrance(2), verticalAlignment = Alignment.CenterVertically) {
-                    Text("课程队列", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    AnimatedValueText(queue.size.toString(), Modifier.padding(start = 8.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    SystemIconButton(Icons.Default.DeleteSweep, "清空队列", { onQueueClear?.invoke() },
-                        enabled = configurationEnabled && queue.isNotEmpty() && onQueueClear != null, chip = false)
+            if (trackingPanel) {
+                item(key = "tracking-target") {
+                    SystemCard(Modifier.fillMaxWidth().moduleEntrance(2).testTag("tracking-target")) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("跟踪课程", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                if (selection.count > 0 && onClearFuzzyMatchTarget != null) {
+                                    TextButton(onClick = onClearFuzzyMatchTarget, enabled = configurationEnabled) { Text("取消跟踪") }
+                                }
+                            }
+                            if (selection.count > 0) {
+                                Text(fuzzyMatchTarget.orEmpty(), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Text(
+                                when {
+                                    selection.count == 0 -> "在选课页点击「跟踪」。即使教学班已满，也可以先保存课程。"
+                                    isRunning -> "正在监控这门课的所有教学班，有余量时会尝试选课。"
+                                    hasScheduledTask -> "到达计划时间后监控所有教学班，有余量时会尝试选课。"
+                                    localScheduledMode -> "选好时间后，点击下方按钮创建定时任务。到点后会尝试选有余量的教学班。"
+                                    else -> "已保存，尚未启动。点击下方按钮开始监控，任一教学班有余量时会尝试选课。"
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (configurationEnabled && onBrowseCourses != null) {
+                                TextButton(onClick = onBrowseCourses) { Text(if (selection.count > 0) "去选课页更换" else "去选课页") }
+                            }
+                            if (queue.isNotEmpty()) {
+                                TextButton(onClick = { onFuzzyMatchModeChange?.invoke(false) }, enabled = configurationEnabled) {
+                                    Text("切换到教学班队列（${queue.size}）")
+                                }
+                            }
+                        }
+                    }
                 }
+            } else {
+                item(key = "queue-heading") {
+                    Column(Modifier.fillMaxWidth().moduleEntrance(2)) {
+                        if (onFuzzyMatchModeChange != null && !fuzzyMatchTarget.isNullOrBlank()) {
+                            TextButton(onClick = { onFuzzyMatchModeChange(true) }, enabled = configurationEnabled,
+                                modifier = Modifier.testTag("show-tracking-target")) {
+                                Text("已跟踪 · $fuzzyMatchTarget　查看监控 ›", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("课程队列", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            AnimatedValueText(queue.size.toString(), Modifier.padding(start = 8.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.weight(1f))
+                            if (onBrowseCourses != null) {
+                                TextButton(onClick = onBrowseCourses, enabled = configurationEnabled) { Text("去选课页") }
+                            }
+                            SystemIconButton(Icons.Default.DeleteSweep, "清空队列", { onQueueClear?.invoke() },
+                                enabled = configurationEnabled && queue.isNotEmpty() && onQueueClear != null, chip = false)
+                        }
+                    }
+                }
+                grabQueueItems(
+                    queue = queue, currentIndex = currentQueueIndex, itemStatuses = queueItemStatuses,
+                    isRunning = isRunning, isParallelMode = isParallelMode, queueVersion = queueVersion,
+                    onMoveItem = { from, to -> onQueueMoveItem?.invoke(from, to) },
+                    onRemoveItem = { onQueueRemoveItem?.invoke(it) },
+                    onAddCourse = { onAddCourse?.invoke() },
+                    onToggleMode = { onQueueToggleMode?.invoke(it) },
+                    showMode = showQueueModeLabels, supportsManualAdd = supportsManualAdd && onAddCourse != null,
+                    editable = configurationEnabled
+                )
             }
-            grabQueueItems(
-                queue = queue, currentIndex = currentQueueIndex, itemStatuses = queueItemStatuses,
-                isRunning = isRunning, isParallelMode = isParallelMode, queueVersion = queueVersion,
-                onMoveItem = { from, to -> onQueueMoveItem?.invoke(from, to) },
-                onRemoveItem = { onQueueRemoveItem?.invoke(it) },
-                onAddCourse = { onAddCourse?.invoke() },
-                onToggleMode = { onQueueToggleMode?.invoke(it) },
-                showMode = showQueueModeLabels, supportsManualAdd = supportsManualAdd && onAddCourse != null,
-                editable = configurationEnabled
-            )
             item(key = "advanced-options") {
                 Box(Modifier.moduleEntrance(3)) {
                 ConsoleDisclosure("高级设置", interval + " ms · 最多 " + maxRetry + " 次", AnimatedIconSpec.Settings, "grab-advanced",
@@ -404,7 +466,7 @@ fun GrabProScreen(
                             NumericField(interval, onIntervalChange, "重试间隔 (ms)", Modifier.weight(1f), configurationEnabled)
                             NumericField(maxRetry, onMaxRetryChange, "最大重试次数", Modifier.weight(1f), configurationEnabled)
                         }
-                        if (supportsParallel && queue.size > 1 && onParallelModeChange != null) {
+                        if (!trackingPanel && supportsParallel && queue.size > 1 && onParallelModeChange != null) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Column(Modifier.weight(1f)) {
                                     Text("并行执行", style = MaterialTheme.typography.titleSmall)
@@ -413,7 +475,7 @@ fun GrabProScreen(
                                 LiquidSwitch(isParallelMode, onParallelModeChange, enabled = configurationEnabled)
                             }
                         }
-                        if (showQueueModeLabels && onQueueToggleAllMode != null && queue.isNotEmpty()) {
+                        if (!trackingPanel && showQueueModeLabels && onQueueToggleAllMode != null && queue.isNotEmpty()) {
                             Text("队列匹配方式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             SystemSegmentedControl(listOf("智能匹配", "精确匹配"), if (isExactModeGlobal) 1 else 0,
                                 enabled = configurationEnabled,
@@ -436,7 +498,7 @@ fun GrabProScreen(
     CompositionLocalProvider(LocalAppBackdrop provides controlBackdrop, LocalControlBackdrop provides controlBackdrop,
         LocalGlassLensAnchor provides controlsLens) {
     LiquidTaskControls(quickActions, overlayInset, controlsState, lensAnchor = controlsLens) { expanded, progress, toggle ->
-        TaskActionDock(console, canStart, isFuzzyMatchMode, { controlsState.close(); action() }, Modifier.moduleEntrance(3),
+        TaskActionDock(console, canStart, tracking, { controlsState.close(); action() }, Modifier.moduleEntrance(3),
             expanded, progress, toggle)
     }
     }
@@ -558,6 +620,8 @@ private fun TaskActionDock(ui: GrabConsoleUiState, enabled: Boolean, fuzzy: Bool
         supportingText = when {
             ui.running -> "任务进行中 · 轻点停止"
             ui.waitingForSchedule && ui.scheduled -> "已安排 · 等待开始"
+            fuzzy && ui.courseCount == 0 -> "先到选课页跟踪课程"
+            fuzzy -> "跟踪整门课"
             ui.courseCount > 0 -> ui.courseCount.toString() + " 门课程已就绪"
             else -> "先添加待执行课程"
         },

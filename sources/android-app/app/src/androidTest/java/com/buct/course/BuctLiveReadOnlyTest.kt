@@ -10,6 +10,14 @@ import com.buct.course.network.*
 import com.buct.course.schedule.ScheduleJson
 import com.buct.course.toolbox.ToolboxPreviewRefresher
 import com.buct.course.toolbox.finance.FinanceClient
+import com.buct.course.toolbox.homework.HomeworkRepository
+import com.buct.course.toolbox.homework.HomeworkStore
+import com.buct.course.toolbox.homework.TheolCourseRepository
+import com.buct.course.toolbox.homework.courseCards
+import com.buct.course.toolbox.homework.isRelevant
+import com.buct.course.toolbox.homework.scheduledLessons
+import com.buct.course.toolbox.homework.withSession
+import com.buct.course.toolbox.theol.TheolClient
 import com.buct.course.ui.route.GradesLogic
 import com.buct.course.utils.CourseParser
 import com.buct.course.utils.SessionRepair
@@ -58,6 +66,60 @@ class BuctLiveReadOnlyTest {
             val status = (e as? SessionExpiredException)?.statusCode
             throw AssertionError("$name $reason " + (status ?: ""))
         }
+    }
+
+    /** 只使用验证包自己的缓存，核对同名不同课堂的作业与课程详情归属。 */
+    @Test fun homework() = checkRead("homework") {
+        val account = user.currentAccountStorageKey
+        val name = user.studentId.ifBlank { user.username }
+        val store = HomeworkStore(context, account)
+        val repository = HomeworkRepository(context, store, name, user.accountPassword)
+        val result = repository.refresh().getOrThrow()
+        val current = result.homeworks.filter { it.isRelevant() }
+        check(current.map { it.lid to it.hwtid }.distinct().size == current.size)
+        check(store.readSnapshot() == result)
+        report("homework unbuilt=${result.unbuiltLids.size} complete=${result.completedLids.size} incomplete=${result.incompleteSources}")
+        val duplicates = current.groupBy { it.courseName }.filterValues { items -> items.map { it.lid }.distinct().size > 1 }
+        report("homework scanned=${result.courseCount} partial=${result.failedCourseCount} term=${current.size} tests=${result.tests.count { it.isRelevant() }}")
+        val scheduled = scheduledLessons(context, account).filter { it.name in duplicates }
+        val local = store.readSnapshot().courseCards(scheduled)
+        var refreshed = false
+        check(repository.refresh(reuseFresh = true, onProgress = { refreshed = true }).getOrThrow() == result && !refreshed)
+        report("homework freshCache=true")
+        if (scheduled.isNotEmpty()) {
+            val cards = TheolCourseRepository(context, name, user.accountPassword).load(scheduled, reuseFresh = true).getOrThrow()
+            check(cards.isNotEmpty())
+            // 单独读取学校列表，避免“总览和详情都来自同一份缓存”掩盖漏作业。
+            val direct = TheolClient()
+            val remote = direct.withSession(context, name, user.accountPassword) {
+                cards.flatMap { it.classrooms }.distinctBy { it.lid }.associate { course ->
+                    val items = direct.fetchSingleCatalogCourseHomeworksFast(course) { error("partial") }
+                    course.lid to items.filter { it.isRelevant() }.map { it.hwtid }.toSet()
+                }
+            }
+            for (card in cards) {
+                val cached = local.single { it.scheduleName == card.scheduleName }
+                val groups = duplicates.getValue(card.scheduleName).groupBy { it.lid }
+                val teachers = groups.keys.map { result.courseTeachers[it].orEmpty() }
+                check(teachers.none { it.isBlank() })
+                var verified = 0
+                for ((lid, items) in groups) {
+                    val room = checkNotNull(card.forClassroom(lid))
+                    check(room.classrooms.single().teacher == result.courseTeachers[lid])
+                    check(room.homeworks.all { it.lid == lid } && room.tests.all { it.lid == lid })
+                    check(room.resourcePages.all { it.lid == lid })
+                    val found = room.homeworks.filter { it.isRelevant() }.map { it.hwtid }.toSet()
+                    val offline = checkNotNull(cached.forClassroom(lid))
+                    check(offline.cachedOnly && offline.classrooms.single().teacher == room.classrooms.single().teacher)
+                    check(offline.homeworks.filter { it.isRelevant() }.map { it.hwtid }.toSet() == found)
+                    check(found == items.map { it.hwtid }.toSet() && remote[lid] == found)
+                    verified += found.size
+                }
+                report("homework classrooms=${groups.size} teachers=${teachers.distinct().size} verified=$verified sizes=${groups.values.map { it.size }.sorted().joinToString("+")} partial=${card.error.isNotBlank()}")
+                report("homework directAndCachedAgree=true")
+            }
+        }
+        "sameNameGroups=${duplicates.size} combined=${duplicates.values.sumOf { it.size }} matched=${scheduled.size}"
     }
 
     @Test fun study() = checkRead("study") {

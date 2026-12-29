@@ -22,10 +22,12 @@ object DemoData {
     val currentTerm = com.buct.course.academic.AcademicTerm("2026-2027-1")
 
     private val defaultGrabClassIds = linkedSetOf("CS204-01", "AI310-01", "DES116-01", "PSY108-01", "PE087-01")
+    var trackedCourse: com.buct.course.manager.TrackedCourse? = null
     private var sessionGrabClassIds = defaultGrabClassIds.toMutableSet()
 
     @Synchronized
     fun resetSession() {
+        trackedCourse = null
         sessionGrabClassIds = defaultGrabClassIds.toMutableSet()
     }
 

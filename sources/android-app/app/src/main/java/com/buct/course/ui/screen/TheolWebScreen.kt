@@ -32,8 +32,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.buct.course.manager.UserManager
-import com.buct.course.toolbox.withToolboxSso
+import com.buct.course.toolbox.homework.withSession
 import com.buct.course.toolbox.theol.TheolClient
+import com.buct.course.toolbox.theol.TheolParser
 import com.buct.course.ui.system.GlassPageScaffold
 import com.buct.course.ui.system.PagePadding
 import kotlinx.coroutines.Dispatchers
@@ -53,11 +54,12 @@ fun TheolWebScreen(
 ) {
     val context = LocalContext.current
     val manager = remember { UserManager.getInstance().apply { init(context) } }
-    var webView by remember { mutableStateOf<WebView?>(null) }
-    var cookiesReady by remember(url) { mutableStateOf(false) }
-    var loading by remember(url) { mutableStateOf(true) }
-    var progress by remember(url) { mutableStateOf(0) }
-    var error by remember(url) { mutableStateOf<String?>(null) }
+    val accountKey = manager.currentAccountStorageKey
+    var webView by remember(accountKey, url, courseLid) { mutableStateOf<WebView?>(null) }
+    var cookiesReady by remember(accountKey, url, courseLid) { mutableStateOf(false) }
+    var loading by remember(accountKey, url, courseLid) { mutableStateOf(true) }
+    var progress by remember(accountKey, url, courseLid) { mutableStateOf(0) }
+    var error by remember(accountKey, url, courseLid) { mutableStateOf<String?>(null) }
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -68,28 +70,23 @@ fun TheolWebScreen(
         )
     }
 
-    LaunchedEffect(url) {
+    LaunchedEffect(accountKey, url, courseLid) {
         val cookieResult = withContext(Dispatchers.IO) {
             runCatching {
                 val client = TheolClient()
-                withToolboxSso(
-                    context = context,
-                    username = manager.studentId.ifBlank { manager.username },
-                    password = manager.accountPassword,
-                    importCookies = client::importSidPortalCookies,
-                    authenticateWithSso = { client.ensureSessionActive(forceSso = false) },
-                    loginWithSidCredentials = { user, chars -> client.loginWithCredentials(user, chars) },
-                    exportCookies = client::exportSidPortalCookieHeader,
-                    fetch = {
-                        // 先进入一次课程主页，让 MEOL 在当前 JSESSIONID 上记录课程上下文，
-                        // 否则直接打开 write.jsp 只会显示只读的任务详情。
-                        if (!courseLid.isNullOrBlank()) {
-                            runCatching { client.fetchCourseUnits(courseLid) }
-                        }
-                        client.exportCookieHeader("course.buct.edu.cn")
+                client.withSession(context, manager.studentId.ifBlank { manager.username }, manager.accountPassword) {
+                    // 进入对应课堂，防止同名课程的作业详情打开到另一个课堂。
+                    if (!courseLid.isNullOrBlank() && !client.enterCourseContext(courseLid, touchHomework = false)) {
+                        throw java.io.IOException("暂时无法打开对应课堂，请稍后重试")
                     }
-                )
+                    client.exportCookieHeader("course.buct.edu.cn")
+                }
             }
+        }
+        if (manager.currentAccountStorageKey != accountKey) {
+            loading = false
+            error = "账号已切换，请返回课程列表重试"
+            return@LaunchedEffect
         }
         cookieResult.onSuccess { header ->
             val cookieManager = CookieManager.getInstance()
@@ -112,22 +109,22 @@ fun TheolWebScreen(
             cookieManager.flush()
             cookiesReady = true
         }.onFailure {
-            error = it.message ?: "北化在线登录态失效，请在页面里重新登录"
-            cookiesReady = true
+            loading = false
+            error = "无法打开对应课堂，请返回课程列表刷新后重试"
         }
     }
 
-    LaunchedEffect(cookiesReady, url, courseLid) {
+    LaunchedEffect(cookiesReady, webView, accountKey, url, courseLid) {
         if (cookiesReady) {
             val referer = courseLid?.takeIf { it.isNotBlank() }?.let {
-                "https://course.buct.edu.cn/meol/jpk/course/layout/newpage/index.jsp?courseId=$it"
+                TheolParser.buildCourseHomeUrl(it)
             }
             webView?.loadUrl(url, if (referer == null) emptyMap() else mapOf("Referer" to referer))
         }
     }
 
-    BackHandler(enabled = webView?.canGoBack() == true) {
-        webView?.goBack()
+    BackHandler {
+        if (webView?.canGoBack() == true) webView?.goBack() else onBack()
     }
 
     GlassPageScaffold(
@@ -140,7 +137,7 @@ fun TheolWebScreen(
                 .fillMaxSize()
                 .padding(top = padding.calculateTopPadding(), bottom = 92.dp)
         ) {
-            AndroidView(
+            if (cookiesReady) AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
@@ -218,6 +215,7 @@ fun TheolWebScreen(
                         }
                     }
                 },
+                onRelease = { view -> view.stopLoading(); view.destroy() },
                 update = { view ->
                     webView = view
                 }
@@ -231,7 +229,7 @@ fun TheolWebScreen(
                         .align(Alignment.TopCenter)
                 )
             }
-            if (!cookiesReady) {
+            if (!cookiesReady && loading) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             }
             error?.let {

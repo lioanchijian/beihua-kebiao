@@ -21,8 +21,21 @@ data class HomeworkSnapshot(
     val tests: List<com.buct.course.toolbox.theol.TheolTestItem> = emptyList(),
     val syncedAt: Long = 0L,
     val failedCourseCount: Int = 0,
-    val courseCount: Int = 0
+    val courseCount: Int = 0,
+    val parserVersion: Int = 0,
+    val incompleteSources: Boolean = false,
+    val completedLids: Set<String> = emptySet(),
+    /** 来自北化在线目录的主讲教师。课堂编号在当前账号内唯一，课名不唯一。 */
+    val courseTeachers: Map<String, String> = emptyMap(),
+    val courseNames: Map<String, String> = emptyMap(),
+    val unbuiltLids: Set<String> = emptySet()
 ) {
+    val partial: Boolean get() = failedCourseCount > 0 || incompleteSources
+
+    fun needsRefresh(now: Long = System.currentTimeMillis()): Boolean =
+        parserVersion != com.buct.course.toolbox.theol.TheolParser.PARSER_VERSION ||
+            syncedAt <= 0 || now - syncedAt !in 0L until (if (partial) 2 else 30) * 60_000L
+
     val pendingCount: Int get() = homeworks.count { !it.isFinished() }
 }
 

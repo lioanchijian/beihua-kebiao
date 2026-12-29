@@ -64,6 +64,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.buct.course.manager.TrackedCourse
+import com.buct.course.manager.isFullClass
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -156,7 +161,9 @@ fun CourseListScreen(
     onCategorySelected: (String) -> Unit = {},
     hasSearchQuery: Boolean = false,
     catalogMessage: String? = null,
-    detailErrors: Map<String, String> = emptyMap()
+    detailErrors: Map<String, String> = emptyMap(),
+    trackedCourse: TrackedCourse? = null,
+    onOpenWorkbench: (() -> Unit)? = null
 ) {
     val reduceMotion = com.buct.course.ui.system.rememberGlassAccessibilityMode().reduceMotion
     val listState = key(selectedCategory) { rememberLazyListState() }
@@ -198,6 +205,22 @@ fun CourseListScreen(
     ) {
         if (categoryNames.isNotEmpty()) {
             CourseCategoryTabs(categoryNames, selectedCategory, onCategorySelected)
+        }
+        if (trackedCourse != null && onOpenWorkbench != null) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = onOpenWorkbench)
+                    .testTag("course-tracking-summary")
+                    .padding(horizontal = PagePadding + 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.MyLocation, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
+                Text("已跟踪 · ${trackedCourse.name}", Modifier.weight(1f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                Text("去工作台 ›", style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            }
         }
         if (catalogMessage != null && courses.isNotEmpty()) {
             Text(
@@ -298,6 +321,7 @@ fun CourseListScreen(
                                     courseName = courseName,
                                     classes = classes,
                                     isExpanded = isExpanded,
+                                    isTracked = trackedCourse?.matches(classes.first()) == true,
                                     isLoading = loadingGroups[groupId] == true,
                                     isDetailsReady = isDetailsReady,
                                     detailError = detailErrors[groupId],
@@ -482,6 +506,7 @@ fun CourseGroupItem(
     courseName: String,
     classes: List<Course>,
     isExpanded: Boolean,
+    isTracked: Boolean = false,
     isLoading: Boolean = false,
     isDetailsReady: Boolean = false,
     detailError: String? = null,
@@ -507,6 +532,7 @@ fun CourseGroupItem(
         it.completeParams["academic_selected_known"] != "false" && (it.capacity <= 0 || it.selected < it.capacity) }
     val cardBorderColor by animateColorAsState(
         targetValue = when {
+            isTracked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
             hasSelected -> SemanticSuccess.copy(alpha = 0.35f)
             hasAvailableSeat -> NeuPrimary.copy(alpha = 0.25f)
             else -> MaterialTheme.colorScheme.outlineVariant
@@ -514,7 +540,6 @@ fun CourseGroupItem(
         animationSpec = MotionSpecs.standard(),
         label = "courseGroupBorder"
     )
-    // 满员组不再整卡灰底（会在玻璃页面里形成"死块"），状态由"紧张"徽章表达
     SystemCard(
         modifier = modifier.fillMaxWidth(),
         backgroundColor = MaterialTheme.colorScheme.surface,
@@ -551,7 +576,7 @@ fun CourseGroupItem(
                         ) {
                             if (hasSelected || !hasAvailableSeat) {
                                 SystemStatusBadge(
-                                    text = when { hasSelected -> "已选"; hasUnknownCapacity -> "名额未公布"; else -> "紧张" },
+                                    text = when { hasSelected -> "已选"; hasUnknownCapacity -> "名额未公布"; else -> "已满" },
                                     tone = when { hasSelected -> SystemTone.Success; hasUnknownCapacity -> SystemTone.Neutral; else -> SystemTone.Warning }
                                 )
                             }
@@ -576,15 +601,18 @@ fun CourseGroupItem(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (onSetFuzzyMatchTarget != null && !hasSelected) {
-                            com.buct.course.ui.system.SystemIconButton(
-                                icon = Icons.Default.MyLocation,
-                                contentDescription = "设为监控目标",
+                            TextButton(
                                 onClick = {
-                                    val xkkzId = firstCourse?.completeParams?.get("academic_scope_id") ?: firstCourse?._xkkz_id
-                                    val kklxdm = firstCourse?.kklxdm
-                                    onSetFuzzyMatchTarget(courseId, courseName, xkkzId, kklxdm)
-                                }
-                            )
+                                    val scopeId = firstCourse?.completeParams?.get("academic_scope_id") ?: firstCourse?._xkkz_id
+                                    onSetFuzzyMatchTarget(courseId, courseName, scopeId, firstCourse?.kklxdm)
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("track-course-$courseId")
+                                    .semantics { contentDescription = if (isTracked) "已跟踪，查看工作台" else "设为监控目标" },
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Text(if (isTracked) "已跟踪" else "跟踪", maxLines = 1,
+                                    fontWeight = if (isTracked) FontWeight.Bold else FontWeight.Medium)
+                            }
                         }
 
                         IconButton(onClick = onExpandClick, enabled = isDetailsReady && !isLoading) {
@@ -711,6 +739,9 @@ fun TeachingClassRow(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 if (displayName != teacher) CourseDetailLine(Icons.Default.Person, teacher)
+                if (!viewOnly && !course.isSelected && course.isFullClass()) {
+                    SystemStatusBadge("已满", SystemTone.Warning)
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -727,7 +758,7 @@ fun TeachingClassRow(
             if (course.isSelected) {
                 SystemStatusBadge("已选", SystemTone.Success)
             } else if (viewOnly) {
-                SystemStatusBadge("禁选", SystemTone.Neutral)
+                SystemStatusBadge(if (course.isFullClass()) "已满" else "禁选", SystemTone.Neutral)
             } else if (!isMultiSelectMode) {
                 if (showTargetAction) com.buct.course.ui.system.SystemIconButton(
                     onClick = onSetTargetCourse,
